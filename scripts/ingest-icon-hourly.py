@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 api=runpy.run_path(str(Path(__file__).with_name('ingest-icon.py')))
+freshness=runpy.run_path(str(Path(__file__).with_name('icon-freshness.py')))
 BASE=api['VARIABLES']
 EXTRA={'ww':('ww',1,0,1),'vmax_10m':('gust',3.6,0,.1),'h_snow':('snowdepth',100,0,.1),'snow_gsp':('snowGspTotal',1,0,.1),'snow_con':('snowConTotal',1,0,.1),'relhum_2m':('rh2',1,0,.1),'vis':('visibility',.001,0,.1),'tmin_2m':('tmin',1,-273.15,.1),'tmax_2m':('tmax',1,-273.15,.1)}
 CORE=('temp2','dew','wind','winddir','slp','rainTotal','cloud')
@@ -71,12 +72,11 @@ def main():
             with gzip.open(path,'rt') as f:previous=json.load(f)['runs']
         base=json.loads(Path(f'data/{model}.json').read_text());existing=previous+[base]
         try:
-            # Short ICON-D2 cycles still provide enough native hourly data
-            # for the next night. Do not wait for a 48-hour main cycle.
-            stamp,offers=api['choose_run'](model,list(range(28)))
-            last=27
-            while last<48 and all((stamp,last+1) in offers[v] for v in BASE):last+=1
-            hours=list(range(last+1))
+            stamp,offers,hours=freshness['select_hourly_run'](api,model,now=NOW)
+            status=freshness['forecast_publication_decision'](api,model,previous[0] if previous else None,stamp,hours)
+            print(f'{model}: {stamp} +{hours[-1]} publication={status}',flush=True)
+            if status=='newer-already-published':continue
+            if status=='same-coverage-already-published':hours=previous[0]['hours']
             run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
             latest=next((d for d in previous if timestamp(d['run'])==run and d['hours']==hours and d.get('extremaWindowHours')==6),None)
             if latest is None:latest=build(model,stamp,hours,offers,existing)
@@ -107,6 +107,6 @@ def main():
             temp.replace(path);print(f'Published {path}: {path.stat().st_size} bytes',flush=True)
         except Exception as exc:
             print(f'{model}: {exc}',flush=True)
-            if not previous:raise
+            raise
 
 if __name__=='__main__':main()
