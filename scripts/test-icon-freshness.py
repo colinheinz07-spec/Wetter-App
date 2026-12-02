@@ -4,8 +4,9 @@ import runpy
 from pathlib import Path
 
 api = runpy.run_path(str(Path(__file__).with_name('ingest-icon.py')))
-choose = api['select_hourly_run']
-decision = api['forecast_publication_decision']
+freshness = runpy.run_path(str(Path(__file__).with_name('icon-freshness.py')))
+choose = lambda *args: freshness['select_hourly_run'](api, *args)
+decision = lambda *args: freshness['forecast_publication_decision'](api, *args)
 now = dt.datetime(2026, 12, 2, 20, 15, tzinfo=dt.timezone.utc)
 
 

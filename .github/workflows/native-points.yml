@@ -5,7 +5,7 @@ on:
     - cron: '35 2,5,8,11,14,17,20,23 * * *'
   push:
     branches: [main]
-    paths: ['scripts/ingest-icon-points.py','scripts/native-point.py','.github/workflows/native-points.yml']
+    paths: ['scripts/icon-freshness.py','scripts/ingest-icon-points.py','scripts/native-point.py','.github/workflows/native-points.yml']
 permissions:
   contents: write
 concurrency:

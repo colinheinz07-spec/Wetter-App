@@ -14,6 +14,7 @@ import numpy as np
 
 HERE=Path(__file__).parent
 API=runpy.run_path(str(HERE/'ingest-icon.py'))
+freshness=runpy.run_path(str(Path(__file__).with_name('icon-freshness.py')))
 PointTiles=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
 CORE=API['VARIABLES']
 # Optional DWD single-level fields; absent fields never substitute zero.
@@ -77,9 +78,9 @@ def main():
     args=p.parse_args()
     if args.max_steps and args.previous_manifest:
         p.error('--max-steps is test-only and cannot be used with --previous-manifest')
-    stamp,offers,hours=API['select_hourly_run'](args.model)
+    stamp,offers,hours=freshness['select_hourly_run'](API,args.model)
     previous=json.loads(args.previous_manifest.read_text()) if args.previous_manifest else None
-    status=API['forecast_publication_decision'](args.model,previous,stamp,hours)
+    status=freshness['forecast_publication_decision'](API,args.model,previous,stamp,hours)
     print(f'{args.model}: {stamp} +{hours[-1]} publication={status}',flush=True)
     if status!='publish':return
     if args.max_steps:hours=hours[:args.max_steps]
