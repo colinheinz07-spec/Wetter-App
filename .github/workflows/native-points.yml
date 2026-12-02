@@ -45,10 +45,16 @@ jobs:
             test "$(git -C "$dir" show -s --format=%s FETCH_HEAD)" = "Generated hourly point snapshot $MODEL"
             test "$(git -C "$dir" show -s --format=%ae FETCH_HEAD)" = "41898282+github-actions[bot]@users.noreply.github.com"
             test -z "$(git -C "$dir" cat-file -p FETCH_HEAD | sed -n '/^parent /p')"
+            git -C "$dir" show FETCH_HEAD:point-index.json > "$RUNNER_TEMP/point-previous.json"
           fi
           printf '%s\n' "$old" > "$RUNNER_TEMP/point-old"
       - name: Create original-grid point tiles
-        run: python scripts/ingest-icon-points.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-points"
+        run: |
+          args=()
+          if [ -s "$RUNNER_TEMP/point-previous.json" ]; then
+            args+=(--previous-manifest "$RUNNER_TEMP/point-previous.json")
+          fi
+          python scripts/ingest-icon-points.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-points" "${args[@]}"
       - name: Publish validated point tiles atomically
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,7 +63,11 @@ jobs:
           dir="$RUNNER_TEMP/native-points"
           ref="refs/heads/generated-points-$MODEL"
           old=$(< "$RUNNER_TEMP/point-old")
-          test -s "$dir/point-index.json"
+          if [ ! -s "$dir/point-index.json" ]; then
+            test -s "$RUNNER_TEMP/point-previous.json"
+            echo "Forecast unchanged: the existing run already has at least the available coverage." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           test "$(du -sb "$dir" | cut -f1)" -lt 1500000000
           git -C "$dir" config user.name 'github-actions[bot]'
           git -C "$dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'

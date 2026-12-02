@@ -6,6 +6,7 @@ temperature, wind, humidity and visibility. No weather stations or regridding.
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import json
 import runpy
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -68,8 +69,19 @@ def build(model,stamp,offers,hours,output):
     writer.finish()
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--model',choices=API['MODELS'],required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);args=p.parse_args()
-    hours=list(range(49));stamp,offers=API['choose_run'](args.model,hours)
+    p=argparse.ArgumentParser()
+    p.add_argument('--model',choices=API['MODELS'],required=True)
+    p.add_argument('--output',required=True)
+    p.add_argument('--previous-manifest',type=Path)
+    p.add_argument('--max-steps',type=int,choices=range(2,50),metavar='2–49')
+    args=p.parse_args()
+    if args.max_steps and args.previous_manifest:
+        p.error('--max-steps is test-only and cannot be used with --previous-manifest')
+    stamp,offers,hours=API['select_hourly_run'](args.model)
+    previous=json.loads(args.previous_manifest.read_text()) if args.previous_manifest else None
+    status=API['forecast_publication_decision'](args.model,previous,stamp,hours)
+    print(f'{args.model}: {stamp} +{hours[-1]} publication={status}',flush=True)
+    if status!='publish':return
     if args.max_steps:hours=hours[:args.max_steps]
     build(args.model,stamp,offers,hours,args.output)
     if args.max_steps:return

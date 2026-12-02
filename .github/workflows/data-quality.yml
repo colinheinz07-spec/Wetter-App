@@ -4,7 +4,7 @@ on:
     paths: ['scripts/**', '.github/workflows/**']
   push:
     branches: [main]
-    paths: ['scripts/native-point.py', 'scripts/ingest-native-maps.py', 'scripts/ingest-icon.py', 'scripts/push-data-commit.py', 'scripts/check-native-snapshot-size.py', 'scripts/test-native-publication.py', 'scripts/test-push-data-commit.py', '.github/workflows/data-quality.yml']
+    paths: ['scripts/native-point.py', 'scripts/ingest-native-maps.py', 'scripts/ingest-icon.py', 'scripts/push-data-commit.py', 'scripts/check-native-snapshot-size.py', 'scripts/test-native-publication.py', 'scripts/test-icon-freshness.py', 'scripts/ingest-icon-hourly.py', 'scripts/ingest-icon-points.py', 'scripts/test-push-data-commit.py', '.github/workflows/data-quality.yml']
 permissions:
   contents: read
 jobs:
@@ -24,3 +24,4 @@ jobs:
       - run: python scripts/test-native-point.py
       - run: python scripts/test-native-publication.py
       - run: python scripts/test-push-data-commit.py
+      - run: python scripts/test-icon-freshness.py

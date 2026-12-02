@@ -71,12 +71,11 @@ def main():
             with gzip.open(path,'rt') as f:previous=json.load(f)['runs']
         base=json.loads(Path(f'data/{model}.json').read_text());existing=previous+[base]
         try:
-            # Short ICON-D2 cycles still provide enough native hourly data
-            # for the next night. Do not wait for a 48-hour main cycle.
-            stamp,offers=api['choose_run'](model,list(range(28)))
-            last=27
-            while last<48 and all((stamp,last+1) in offers[v] for v in BASE):last+=1
-            hours=list(range(last+1))
+            stamp,offers,hours=api['select_hourly_run'](model,now=NOW)
+            status=api['forecast_publication_decision'](model,previous[0] if previous else None,stamp,hours)
+            print(f'{model}: {stamp} +{hours[-1]} publication={status}',flush=True)
+            if status=='newer-already-published':continue
+            if status=='same-coverage-already-published':hours=previous[0]['hours']
             run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
             latest=next((d for d in previous if timestamp(d['run'])==run and d['hours']==hours and d.get('extremaWindowHours')==6),None)
             if latest is None:latest=build(model,stamp,hours,offers,existing)
@@ -107,6 +106,6 @@ def main():
             temp.replace(path);print(f'Published {path}: {path.stat().st_size} bytes',flush=True)
         except Exception as exc:
             print(f'{model}: {exc}',flush=True)
-            if not previous:raise
+            raise
 
 if __name__=='__main__':main()
