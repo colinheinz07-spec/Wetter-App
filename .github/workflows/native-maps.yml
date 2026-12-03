@@ -5,16 +5,14 @@ on:
     paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py']
   schedule:
     - cron: '25 1,7,13,19 * * *'
-  push:
-    branches: [main]
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py']
 permissions:
   contents: write
 concurrency:
-  group: original-model-maps-${{ github.event_name }}
+  group: original-model-maps-${{ github.event_name == 'pull_request' && 'qa' || 'publish' }}
   cancel-in-progress: false
 jobs:
   import:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
@@ -36,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
           sparse-checkout: scripts
           persist-credentials: false
       - uses: actions/setup-python@v5
