@@ -107,10 +107,17 @@ MAX_AGE_HOURS={'icon-d2':10,'icon-eu':12,'ifs':19,'ifs-short':16,'gfs':16,'aifs'
 GFS_CORE_INDEX=('TMP:2 m above ground','DPT:2 m above ground','PRMSL:mean sea level',
                 'UGRD:10 m above ground','VGRD:10 m above ground','TCDC:entire atmosphere','APCP:surface')
 
-def publishable_cycle(run, previous, model, now=None):
+def publishable_cycle(run, previous, model, now=None, *, smoke=False, minimum=None):
     now=now or dt.datetime.now(dt.timezone.utc)
-    if run.utcoffset() is None or run>now or now-run>dt.timedelta(hours=MAX_AGE_HOURS[model]):
+    # A two-frame PR transport/decoder test may use recent archived source bytes.
+    # Full producers always retain the strict live freshness and regression gates.
+    budget=48 if smoke else MAX_AGE_HOURS[model]
+    if run.utcoffset() is None or run>now or now-run>dt.timedelta(hours=budget):
         raise ValueError(f'{model}: native map candidate unavailable or stale: {run.isoformat()}')
+    if minimum:
+        floor=dt.datetime.fromisoformat(minimum)
+        if floor.utcoffset()!=dt.timedelta(0) or floor>now or run<floor:
+            raise ValueError(f'{model}: native catch-up candidate precedes required cycle {minimum}')
     if previous:
         older=dt.datetime.fromisoformat(previous)
         if older.utcoffset() is None or older>now:
@@ -143,7 +150,8 @@ def choose_native_gfs(api, hours, now=None):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');args=p.parse_args()
+    if args.max_steps is not None and (args.max_steps!=2 or args.minimum_run):p.error('only a two-step smoke test may limit source steps')
     model=args.model
     if model.startswith('icon-'):
         api=runpy.run_path(str(HERE/'ingest-icon.py'))
@@ -157,7 +165,7 @@ def main():
         if args.max_steps:hours=hours[:args.max_steps]
         cfg['hours']=hours
         run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
-        if not publishable_cycle(run,args.previous_run,model):return
+        if not publishable_cycle(run,args.previous_run,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
         writer=Maps(args.output,cfg['name'],run.isoformat(),hours,points=not args.germany,core_hours=core_hours)
         api['model_data'](model,(stamp,offers),native=True,sink=writer.add,core_hours=core_hours)
     else:
@@ -180,7 +188,7 @@ def main():
             run=api['choose_run'](model=='ifs-short',hours)
             name=api['PRODUCTS'][product][3]
         if args.max_steps:hours=hours[:args.max_steps]
-        if not publishable_cycle(run,args.previous_run,model):return
+        if not publishable_cycle(run,args.previous_run,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
         # Small hourly GFS location tiles supply real hourly rain even when
         # regional hourly packets are unavailable; no coarse time interpolation.
         hourly_points=gfs and args.germany
