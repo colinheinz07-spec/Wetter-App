@@ -16,6 +16,11 @@ PRODUCTS=('icon-d2','icon-eu','ifs','ifs-short','aifs','aifs-ens-control','gfs')
 CORE={'temp2','dew','wind','slp','cloud','rainTotal'}
 GERMANY=(3.8,16.7,46.3,55.8)
 DIAGNOSTICS=runpy.run_path(str(HERE/'severe-indices.py'))['add_diagnostics']
+# Keep the existing hourly location packet small. A parallel three-hour
+# packet serves the long horizon using the exact same processed map inputs.
+GFS_DE_EXTENDED_HOURS=tuple(range(0,385,3))
+GFS_DE_EXTENDED_FIELDS=CORE|{'gust','winddir','rh2','ptype','snowdepth','snowWaterTotal','snowline','freezing','tground'}
+
 
 def germany_hours(model):
     if model=='icon-d2':return list(range(49))
@@ -26,7 +31,7 @@ def germany_hours(model):
     return list(range(0,361,6))
 
 class Maps:
-    def __init__(self,root,model,run,hours,points=True,core_hours=None,point_hours=None):
+    def __init__(self,root,model,run,hours,points=True,core_hours=None,point_hours=None,extended_points=False):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.meta=dict(schema=2,profileVersion=3,pointProfileHorizonHours=36,model=model,run=run,generated=dt.datetime.now(dt.timezone.utc).isoformat(),hours=hours,frames={},scales={},derivedFields={})
         self.core_hours=set(hours if core_hours is None else core_hours)
@@ -34,6 +39,14 @@ class Maps:
         point_hours=hours if point_hours is None else point_hours
         self.point_hours=set(point_hours)
         self.points=runpy.run_path(str(HERE/'native-point.py'))['PointTiles'](self.root,model,run,self.meta['generated'],point_hours,extrema=6 if model.startswith('ICON-') else None,profile_horizon=36) if points else None
+        self.extended_points=None
+        if extended_points:
+            if model!='GFS' or not set(GFS_DE_EXTENDED_HOURS)<=set(hours):
+                raise ValueError('GFS DE extended point product requires every three-hour step through +384')
+            tile_writer=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
+            self.extended_points=tile_writer(self.root/'extended',model,run,self.meta['generated'],list(GFS_DE_EXTENDED_HOURS),size=12)
+            self.meta['extendedPointHorizonHours']=GFS_DE_EXTENDED_HOURS[-1]
+
     def add(self,grid,h,frame,scales):
         if self.meta.get('grid',grid)!=grid:raise ValueError('Changing grid')
         self.meta['grid']=grid
@@ -80,10 +93,16 @@ class Maps:
         self.meta['frames'][str(h)]=available
         if not available:raise ValueError(f'Empty map +{h}')
         if self.points and h in self.point_hours:self.points.add(grid,h,{k:frame[k] for k in available},self.meta['scales'])
+        self.add_extended_points(grid,h,{k:frame[k] for k in available},self.meta['scales'])
+    def add_extended_points(self,grid,h,frame,scales):
+        if self.extended_points and h in GFS_DE_EXTENDED_HOURS:
+            self.extended_points.add(grid,h,{k:frame[k] for k in frame if k in GFS_DE_EXTENDED_FIELDS},scales)
+
     def finish(self):
         if set(self.meta['frames'])!={str(h) for h in self.meta['hours']}:raise ValueError('Missing map step')
         (self.root/'index.json').write_text(json.dumps(self.meta,separators=(',',':')))
         if self.points:self.points.finish()
+        if self.extended_points:self.extended_points.finish()
 
 def ecmwf_high_index(api,run,h):
     # ECMWF 0.1 degree open-data files are split into surface and pressure.
@@ -192,7 +211,7 @@ def main():
         # Small hourly GFS location tiles supply real hourly rain even when
         # regional hourly packets are unavailable; no coarse time interpolation.
         hourly_points=gfs and args.germany
-        writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None)
+        writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None,extended_points=hourly_points and not args.max_steps)
         previous={}
         for h in hours:
             frame=api['frame'](run,h,previous) if gfs else api['frame'](run,h)[1]
