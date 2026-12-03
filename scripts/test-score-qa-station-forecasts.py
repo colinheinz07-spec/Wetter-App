@@ -1,0 +1,59 @@
+"""Small regression with archived ICON and independent real SYNOP station rows."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import tempfile
+import runpy
+
+here=Path(__file__).parent
+api=runpy.run_path(str(here/'score-qa-station-forecasts.py'))
+fixture=json.loads((here/'fixtures'/'score-station-forecasts-real-20261203.json').read_text())
+as_of=api['ts']('2026-12-03T10:22:00Z')
+data=fixture['archive']
+observation=fixture['observations']
+index=api['observation_index']([observation],as_of)
+
+# No temperature statistics by default: old SYNOP snapshots can contain
+# 5 cm data incorrectly labeled temp2. Explicitly verified inputs opt in.
+rows,exclusions=api['matched_rows'](data,index,as_of)
+s=api['summarize'](rows)
+assert len(rows)==6 and s['all']['temp2']=={'n':0},s
+assert s['all']['visibility']['observedEvents']==3 and s['all']['visibility']['misses']==3,s
+assert s['all']['snowdepth']['n']==6,s
+
+rows,exclusions=api['matched_rows'](data,index,as_of,verified_2m=True)
+s=api['summarize'](rows)
+assert s['all']['sites']==2 and s['all']['siteTimes']==6
+assert s['all']['temp2']['mae']==3.0,s['all']['temp2']
+assert s['all']['temp2']['misses']==3 and s['all']['temp2']['falseAlarms']==0,s
+assert s['lead/4–6 h']['siteTimes']==4 and s['lead/7–12 h']['siteTimes']==2
+
+# A run that was captured after its target must not enter QA retrospectively.
+late=deepcopy(data)
+late['snapshots'][0]['capturedAt']='2026-12-03T09:00:00Z'
+rows,why=api['matched_rows'](late,index,as_of,verified_2m=True)
+assert len(rows)==2 and all(r['valid']>api['ts']('2026-12-03T09:00:00Z') for r in rows),rows
+assert why['notArchivedBeforeValid']>exclusions['notArchivedBeforeValid']
+
+# No acceptance of duplicate snapshots, wrong units, future observations
+# or moved stations. These alter metadata only, not weather measurements.
+for attr,value in [('fields',{'temp2':'K'}),('snapshots',data['snapshots']*2)]:
+ bad={**data,attr:value}
+ try:api['matched_rows'](bad,index,as_of)
+ except ValueError:pass
+ else:raise AssertionError(attr)
+try:api['observation_index']([{**observation,'generated':as_of+1}],as_of)
+except ValueError:pass
+else:raise AssertionError('Future packet must be rejected')
+move=deepcopy(data);move['stations']['10963'][1]+=.15
+rows,why=api['matched_rows'](move,index,as_of)
+assert len(rows)==3 and why['stationDistanceExceeded']==3,why
+empty=deepcopy(data);empty['snapshots']=[]
+rows,_=api['matched_rows'](empty,index,as_of)
+assert api['summarize'](rows)['all']['siteTimes']==0
+with tempfile.TemporaryDirectory() as dest:
+ p=Path(dest)/'record.json'
+ p.write_text(json.dumps(observation))
+ parsed,digest=api['disk_packet'](p)
+ assert parsed==observation and len(digest)==64
+print('PASS: real archive and observation alignment, frost/visibility/snow, 2 m opt-in, no hindsight, strict units and coordinates')
