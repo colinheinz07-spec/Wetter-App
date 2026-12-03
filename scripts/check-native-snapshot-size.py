@@ -5,7 +5,7 @@ from pathlib import Path
 
 def check_size(root,limit=1_500_000_000):
     root=Path(root)
-    files=sorted({*root.glob('*.json'),*root.glob('*.json.gz')})
+    files=sorted({*root.rglob('*.json'),*root.rglob('*.json.gz')})
     size=sum(p.stat().st_size for p in files)
     points=sum(p.stat().st_size for p in files if p.name.startswith('point-'))
     print(f'Native snapshot: {len(files)} files, {size:,} bytes; location tiles {points:,}; limit {limit:,}',flush=True)
