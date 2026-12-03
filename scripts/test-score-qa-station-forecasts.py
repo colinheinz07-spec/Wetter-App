@@ -28,6 +28,23 @@ assert s['all']['temp2']['mae']==3.0,s['all']['temp2']
 assert s['all']['temp2']['misses']==3 and s['all']['temp2']['falseAlarms']==0,s
 assert s['lead/4–6 h']['siteTimes']==4 and s['lead/7–12 h']['siteTimes']==2
 
+assert s['all']['temp2']['hits']==0 and s['all']['fieldSites']['temp2']==2
+assert s['region/mid-50-to-53']['siteTimes']==3 and s['region/south-below-50']['siteTimes']==3
+
+# Missing values remain missing in the selected run. Do not select from an
+# older run just because the selected forecast lacks a comparable field.
+newer=deepcopy(data)
+next_snap=deepcopy(data['snapshots'][0])
+next_snap['run']='2026-12-03T04:00:00Z'
+for record in next_snap['sites'].values():
+    for field in ('temp2','visibility','snowdepth'):
+        record['values'][field]=[None]*len(next_snap['leads'])
+newer['snapshots'].append(next_snap)
+rows,why=api['matched_rows'](newer,index,as_of,verified_2m=True)
+assert len(rows)==6 and all(not row['pairs'] for row in rows),rows
+assert why['noComparableFields']==6
+assert api['summarize'](rows)['all']['temp2']=={'n':0}
+
 # A run that was captured after its target must not enter QA retrospectively.
 late=deepcopy(data)
 late['snapshots'][0]['capturedAt']='2026-12-03T09:00:00Z'

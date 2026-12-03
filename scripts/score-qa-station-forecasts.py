@@ -78,6 +78,10 @@ def altitude(h):
     if h<800:return '300–799 m'
     return '≥800 m'
 
+def region(lat):
+    # Explicit latitude bands, not administrative state boundaries.
+    return 'north-53+' if lat >= 53 else 'mid-50-to-53' if lat >= 50 else 'south-below-50'
+
 def matched_rows(archive, observations, as_of, verified_2m=False):
     if (archive.get('format') != SCHEMA or archive.get('model') not in ('ICON-D2','ICON-EU')
             or not isinstance(archive.get('stations'), dict) or not isinstance(archive.get('snapshots'),list)):
@@ -134,9 +138,6 @@ def matched_rows(archive, observations, as_of, verified_2m=False):
                     p,obs=values[modelkey][i],vals.get(obskey)
                     if number(p) and number(obs) and low<=p*scale<=high and low<=obs<=high:
                         pairs[modelkey]=(p*scale,obs)
-                if not pairs:
-                    blocked['noComparableFields']+=1
-                    continue
                 # One target per model/time/site. Newest independently
                 # archived candidate wins; do not shop across values.
                 key=(ident,valid)
@@ -144,10 +145,14 @@ def matched_rows(archive, observations, as_of, verified_2m=False):
                 if not old or (run,generated,-capture)>old[0]:
                     selected[key]=((run,generated,-capture),{
                         'station':ident,'valid':valid,'run':snap['run'],'lead':lead,'height':o['height'],
-                        'frostObserved':pairs['temp2'][1]<0 if 'temp2' in pairs else None,
-                        'lowVisibilityObserved':pairs['visibility'][1]<1000 if 'visibility' in pairs else None,
+                        'region':region(o['lat']),
+                        'frostObserved':vals['temp2']<0 if verified_2m and number(vals.get('temp2')) else None,
+                        'lowVisibilityObserved':vals['visibility']<1000 if number(vals.get('visibility')) else None,
+                        'lightWindObserved':vals['wind']<10 if number(vals.get('wind')) else None,
                         'pairs':pairs})
-    return [selected[k][1] for k in sorted(selected)],dict(blocked)
+    rows=[selected[k][1] for k in sorted(selected)]
+    blocked['noComparableFields']=sum(not row['pairs'] for row in rows)
+    return rows,dict(blocked)
 
 def field_score(field, pairs):
     if not pairs:return {'n':0}
@@ -158,6 +163,7 @@ def field_score(field, pairs):
         out['misses']=sum(o<threshold<=p for p,o in pairs)
         out['falseAlarms']=sum(p<threshold<=o for p,o in pairs)
         out['observedEvents']=sum(o<threshold for _,o in pairs)
+        out['hits']=out['observedEvents']-out['misses']
     return out
 
 def summarize(rows):
@@ -166,13 +172,17 @@ def summarize(rows):
     for r in rows:
         keys=['all','height/'+altitude(r['height']),
               'lead/'+band(r['lead'],[(1,3),(4,6),(7,12),(13,24),(25,48)]),
-              'run/'+r['run']]
+              'run/'+r['run'], 'region/'+r['region'],
+              'valid-day/'+datetime.fromtimestamp(r['valid'],timezone.utc).strftime('%Y-%m-%d')]
         if r['frostObserved'] is not None:
             keys.append('regime/frost' if r['frostObserved'] else 'regime/no-frost')
         if r['lowVisibilityObserved'] is not None:
             keys.append('regime/low-vis' if r['lowVisibilityObserved'] else 'regime/no-low-vis')
+        if r['lightWindObserved'] is not None:
+            keys.append('regime/light-wind' if r['lightWindObserved'] else 'regime/not-light-wind')
         for k in keys:grouped[k].append(r)
     return {k:{'sites':len({r['station'] for r in rs}),'siteTimes':len(rs),
+            'fieldSites':{f:len({r['station'] for r in rs if f in r['pairs']}) for f in FIELDS},
             **{f:field_score(f,[r['pairs'][f] for r in rs if f in r['pairs']]) for f in FIELDS}}
             for k,rs in sorted(grouped.items())}
 
@@ -194,6 +204,7 @@ def main():
         if a.get('model') in scores:raise ValueError('One archive per model; combine archive snapshots before scoring')
         rows,exclusions=matched_rows(a,index,as_of,args.verified_2m_input)
         scores[a['model']]={'archiveSHA256':sha,'eligibleSiteTimes':len(rows),'excludedSiteTimes':exclusions,
+                            'archiveSites':len(a['stations']),
                             'latestCapture':max((s['capturedAt'] for s in a['snapshots']),default=None),'scores':summarize(rows)}
     result={'format':'wetternah-station-forecast-verification-v1','asOf':args.as_of,
             'observationsSHA256':[sha for _,sha in obs],

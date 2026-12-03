@@ -44,3 +44,36 @@ python scripts/test-score-qa-station-forecasts.py
   Wetterlage lesen. Fehlende Stunden und nachträglich archivierte Prognosen
   sind separat ausgewiesen. Für echte Langzeitscores zukünftige Archive
   fortlaufend prüfen und mehr unabhängige Wetterlagen abwarten.
+
+## Automatisierte Kontrolle
+
+Der separate Workflow **Independent station forecast verification** nutzt einen
+öffentlichen Standard-Runner, maximal drei Minuten, einmal täglich (13:47 UTC)
+oder manuell. Er startet keine Modellläufe, verwendet keine Schreibrechte und
+legt keine kostenpflichtigen Caches, Artefakte oder Cloudflare-Ressourcen an.
+Kennzahlen und exakte unveränderliche Quellen stehen im GitHub-Jobprotokoll.
+Sämtliche Dateien werden in ein temporäres Verzeichnis geladen; der geprüfte
+Archivstand muss zum Point-Index desselben Commits passen.
+
+```sh
+python3 scripts/run-station-forecast-qa.py --benchmark --out /tmp/benchmark.json
+python3 scripts/run-station-forecast-qa.py --out /tmp/score.json
+```
+
+Der erste Aufruf testet die originale, bereits geprüfte Stichprobe für den
+3. Dezember und erwartet die damals belegten 42 Temperaturpaare je Modell.
+Die laufende Prüfung akzeptiert die Temperatur nur mit
+`temperatureSensorHeightM: 2` des qualifizierten Beobachtungsproduzenten.
+Fehlt diese Kennzeichnung, bewertet sie Sichtweite und Schneedecke weiter und
+meldet die fehlende 2-m-Provenienz. Der Benchmark ist eine fest gepinnte und
+separat ausgewiesene Ausnahme für das bereits überprüfte alte Paket.
+
+Die Tagesauswertung umfasst Modellläufe, Vorlaufzeit, Stationshöhe, feste
+Breitenzonen und beobachteten Frost, geringe Sicht oder schwachen Wind.
+Die Breitenzonen sind keine Bundesländer; schwacher Wind ist kein Nachweis
+einer Inversion. Anzahl der bewertbaren Zeitpaare und tatsächlichen Stationen
+je Messgröße sind getrennt ausgewiesen. Fehlende Werte des ausgewählten Laufs
+werden nicht aus älteren Läufen aufgefüllt.
+
+Der Workflow bewertet hier native Stationsrastersamples; er ist kein
+Nachweis der tatsächlich angezeigten Modellkombination oder UI-Prognose.

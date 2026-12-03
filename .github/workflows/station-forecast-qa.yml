@@ -1,0 +1,31 @@
+name: Independent station forecast verification
+on:
+  pull_request:
+    paths:
+      - 'scripts/*station-forecast*.py'
+      - 'scripts/fixtures/score-station-forecasts-real-*.json'
+      - '.github/workflows/station-forecast-qa.yml'
+  workflow_dispatch: {}
+  schedule:
+    - cron: '47 13 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: station-qa-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - run: python3 scripts/test-score-qa-station-forecasts.py
+      - name: Replay immutable station QA benchmark on pull requests
+        if: github.event_name == 'pull_request'
+        run: python3 scripts/run-station-forecast-qa.py --benchmark --out "${RUNNER_TEMP}/score.json"
+      - name: Score published forecast and observation snapshots
+        if: github.event_name != 'pull_request'
+        run: python3 scripts/run-station-forecast-qa.py --out "${RUNNER_TEMP}/score.json"
