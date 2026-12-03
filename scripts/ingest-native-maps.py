@@ -102,6 +102,46 @@ def global_grid(step,bounds=(-25,42,34,71)):
     grid=dict(west=float(x[0]),south=float(y[0]),step=step,nx=len(x),ny=len(y),scale=.1,missing=-32768)
     return x,y,grid
 
+# Freshness budgets match the operational watch thresholds for exposed maps.
+MAX_AGE_HOURS={'icon-d2':10,'icon-eu':12,'ifs':19,'ifs-short':16,'gfs':16,'aifs':16,'aifs-ens-control':16}
+GFS_CORE_INDEX=('TMP:2 m above ground','DPT:2 m above ground','PRMSL:mean sea level',
+                'UGRD:10 m above ground','VGRD:10 m above ground','TCDC:entire atmosphere','APCP:surface')
+
+def publishable_cycle(run, previous, model, now=None):
+    now=now or dt.datetime.now(dt.timezone.utc)
+    if run.utcoffset() is None or run>now or now-run>dt.timedelta(hours=MAX_AGE_HOURS[model]):
+        raise ValueError(f'{model}: native map candidate unavailable or stale: {run.isoformat()}')
+    if previous:
+        older=dt.datetime.fromisoformat(previous)
+        if older.utcoffset() is None or older>now:
+            raise ValueError('Invalid previous native map cycle')
+        if run<=older:
+            print('No newer complete model run')
+            return False
+    return True
+
+
+def choose_native_gfs(api, hours, now=None):
+    now=now or dt.datetime.now(dt.timezone.utc)
+    base=now.replace(hour=now.hour//6*6,minute=0,second=0,microsecond=0)
+    # Check both early weather and the actual declared terminal lead.
+    for lag in (0,6,12,18):
+        run=base-dt.timedelta(hours=lag)
+        if now-run>dt.timedelta(hours=MAX_AGE_HOURS['gfs']):break
+        try:
+            probes=(h for h in hours if h>=6)
+            leads=sorted({next(probes),hours[-1]})
+            for h in leads:
+                url=f"{api['BUCKET']}/gfs.{run:%Y%m%d}/{run:%H}/atmos/{api['filename'](run,h)}.idx"
+                inv=api['get'](url)
+                if not all(token.encode() in inv for token in GFS_CORE_INDEX):break
+            else:
+                return run
+        except (OSError,ValueError) as error:
+            print(f'GFS candidate {run.isoformat()}: {error}',flush=True)
+    raise RuntimeError('No fresh GFS cycle with complete early and final core inventory')
+
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');args=p.parse_args()
     model=args.model
@@ -117,19 +157,19 @@ def main():
         if args.max_steps:hours=hours[:args.max_steps]
         cfg['hours']=hours
         run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
-        if args.previous_run and run<=dt.datetime.fromisoformat(args.previous_run):
-            print('No newer complete model run');return
+        if not publishable_cycle(run,args.previous_run,model):return
         writer=Maps(args.output,cfg['name'],run.isoformat(),hours,points=not args.germany,core_hours=core_hours)
         api['model_data'](model,(stamp,offers),native=True,sink=writer.add,core_hours=core_hours)
     else:
         gfs=model=='gfs'
-        api=runpy.run_path(str(HERE/('ingest-gfs.py' if gfs else 'ingest-ifs.py')))
+        api=(runpy.run_path(str(HERE/'ingest-gfs.py')) if gfs else
+             runpy.run_path(str(HERE/'ecmwf-transport.py'))['load_ingester']())
         step=.1 if model in ('ifs','ifs-short') else .25
         x,y,grid=global_grid(step,GERMANY if args.germany else (-25,42,34,71))
         ns=api['frame'].__globals__
         ns.update(X=x,Y=y,GRID=grid,NATIVE_STEP=step)
         if gfs:
-            hours=germany_hours(model) if args.germany else api['HOURS'];run=api['choose_run'](hours);name='GFS'
+            hours=germany_hours(model) if args.germany else api['HOURS'];run=choose_native_gfs(api,hours);name='GFS'
         else:
             product='ifs' if model=='ifs-short' else model
             ns['PRODUCT']=product
@@ -140,8 +180,7 @@ def main():
             run=api['choose_run'](model=='ifs-short',hours)
             name=api['PRODUCTS'][product][3]
         if args.max_steps:hours=hours[:args.max_steps]
-        if args.previous_run and run<=dt.datetime.fromisoformat(args.previous_run):
-            print('No newer complete model run');return
+        if not publishable_cycle(run,args.previous_run,model):return
         # Small hourly GFS location tiles supply real hourly rain even when
         # regional hourly packets are unavailable; no coarse time interpolation.
         hourly_points=gfs and args.germany

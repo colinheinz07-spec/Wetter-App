@@ -5,7 +5,7 @@ on:
     - cron: '35 2,5,8,11,14,17,20,23 * * *'
   push:
     branches: [main]
-    paths: ['scripts/icon-freshness.py','scripts/ingest-icon-points.py','scripts/native-point.py','.github/workflows/native-points.yml']
+    paths: ['scripts/icon-freshness.py','scripts/ingest-icon-points.py','scripts/native-point.py','scripts/archive-point-qa.py','.github/workflows/native-points.yml']
 permissions:
   contents: write
 concurrency:
@@ -46,6 +46,9 @@ jobs:
             test "$(git -C "$dir" show -s --format=%ae FETCH_HEAD)" = "41898282+github-actions[bot]@users.noreply.github.com"
             test -z "$(git -C "$dir" cat-file -p FETCH_HEAD | sed -n '/^parent /p')"
             git -C "$dir" show FETCH_HEAD:point-index.json > "$RUNNER_TEMP/point-previous.json"
+            if [ -n "$(git -C "$dir" ls-tree FETCH_HEAD qa-station-forecasts.json.gz)" ]; then
+              git -C "$dir" show FETCH_HEAD:qa-station-forecasts.json.gz > "$RUNNER_TEMP/point-qa-previous.json.gz"
+            fi
           fi
           printf '%s\n' "$old" > "$RUNNER_TEMP/point-old"
       - name: Create original-grid point tiles
@@ -55,6 +58,17 @@ jobs:
             args+=(--previous-manifest "$RUNNER_TEMP/point-previous.json")
           fi
           python scripts/ingest-icon-points.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-points" "${args[@]}"
+      - name: Extract bounded QA archive from existing forecast tiles
+        run: |
+          dir="$RUNNER_TEMP/native-points"
+          previous="$RUNNER_TEMP/point-qa-previous.json.gz"
+          if [ ! -s "$dir/point-index.json" ]; then exit 0; fi
+          args=()
+          if [ -s "$previous" ]; then args+=(--previous "$previous"); fi
+          if ! python scripts/archive-point-qa.py "$dir" "${args[@]}"; then
+            echo "::warning::QA extract failed; preserve the prior archive and publish the valid forecast."
+            if [ -s "$previous" ]; then cp "$previous" "$dir/qa-station-forecasts.json.gz"; fi
+          fi
       - name: Publish validated point tiles atomically
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,6 +81,11 @@ jobs:
             test -s "$RUNNER_TEMP/point-previous.json"
             echo "Forecast unchanged: the existing run already has at least the available coverage." >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          # The optional archive must not block the normal point snapshot.
+          if [ -f "$dir/qa-station-forecasts.json.gz" ] && [ "$(du -sb "$dir" | cut -f1)" -ge 1500000000 ]; then
+            echo "::warning::Omitting the optional QA archive because the total point snapshot is at its size cap."
+            rm "$dir/qa-station-forecasts.json.gz"
           fi
           test "$(du -sb "$dir" | cut -f1)" -lt 1500000000
           git -C "$dir" config user.name 'github-actions[bot]'
