@@ -1,6 +1,24 @@
 name: Original-resolution model maps
 on:
   workflow_dispatch:
+    inputs:
+      product:
+        description: 'Refresh exactly one native map/point snapshot (not the whole matrix)'
+        type: choice
+        required: true
+        options:
+          - icon-d2
+          - icon-eu
+          - ifs
+          - ifs-short
+          - aifs
+          - aifs-ens-control
+          - gfs
+          - icon-d2-de
+          - icon-eu-de
+          - ifs-de
+          - ifs-short-de
+          - gfs-de
   pull_request:
     paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py']
   schedule:
@@ -11,26 +29,36 @@ concurrency:
   group: original-model-maps-${{ github.event_name == 'pull_request' && 'qa' || 'publish' }}
   cancel-in-progress: false
 jobs:
+  plan:
+    permissions: {}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Choose only the requested product for manual catch-up
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          PRODUCT: ${{ inputs.product }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          items = json.loads('[{"model":"icon-d2","suffix":""},{"model":"icon-eu","suffix":""},{"model":"ifs","suffix":""},{"model":"ifs-short","suffix":""},{"model":"aifs","suffix":""},{"model":"aifs-ens-control","suffix":""},{"model":"gfs","suffix":""},{"model":"icon-d2","suffix":"-de"},{"model":"icon-eu","suffix":"-de"},{"model":"ifs","suffix":"-de"},{"model":"ifs-short","suffix":"-de"},{"model":"gfs","suffix":"-de"}]')
+          if os.environ['EVENT'] == 'workflow_dispatch':
+              product = os.environ['PRODUCT']
+              items = [item for item in items if item['model'] + item['suffix'] == product]
+              if len(items) != 1:
+                  raise SystemExit('Unknown native product; no import started')
+          print('matrix=' + json.dumps({'include': items}, separators=(',', ':')))
+          PY
   import:
+    needs: plan
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {model: icon-d2, suffix: ''}
-          - {model: icon-eu, suffix: ''}
-          - {model: ifs, suffix: ''}
-          - {model: ifs-short, suffix: ''}
-          - {model: aifs, suffix: ''}
-          - {model: aifs-ens-control, suffix: ''}
-          - {model: gfs, suffix: ''}
-          - {model: icon-d2, suffix: '-de'}
-          - {model: icon-eu, suffix: '-de'}
-          - {model: ifs, suffix: '-de'}
-          - {model: ifs-short, suffix: '-de'}
-          - {model: gfs, suffix: '-de'}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
