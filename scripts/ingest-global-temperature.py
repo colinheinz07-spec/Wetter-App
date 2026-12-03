@@ -54,7 +54,7 @@ def main():
                     if attempt==2:raise
         workers=1
     else:
-        api=runpy.run_path(str(HERE/'ingest-ifs.py'))
+        api=runpy.run_path(str(HERE/'ecmwf-transport.py'))['load_ingester']()
         api['file_base'].__globals__['PRODUCT']='ifs' if model=='ifs-short' else model
         def download(h):
             rows=api['index'](run,h)
