@@ -1,8 +1,29 @@
 name: Original-resolution model maps
 on:
   workflow_dispatch:
+    inputs:
+      product:
+        description: 'Refresh exactly one native map/point snapshot (not the whole matrix)'
+        type: choice
+        required: true
+        options:
+          - icon-d2
+          - icon-eu
+          - ifs
+          - ifs-short
+          - aifs
+          - aifs-ens-control
+          - gfs
+          - icon-d2-de
+          - icon-eu-de
+          - ifs-de
+          - ifs-short-de
+          - gfs-de
+  push:
+    branches: [main]
+    paths: ['.github/native-map-refresh.json']
   pull_request:
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py']
+    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-native-map-freshness.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
 permissions:
@@ -11,26 +32,60 @@ concurrency:
   group: original-model-maps-${{ github.event_name == 'pull_request' && 'qa' || 'publish' }}
   cancel-in-progress: false
 jobs:
+  plan:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push'
+        with:
+          sparse-checkout: .github/native-map-refresh.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Choose only the requested product for manual catch-up
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          PRODUCT: ${{ inputs.product }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import datetime as dt
+          import json, os
+          from pathlib import Path
+          items = json.loads('[{"model":"icon-d2","suffix":""},{"model":"icon-eu","suffix":""},{"model":"ifs","suffix":""},{"model":"ifs-short","suffix":""},{"model":"aifs","suffix":""},{"model":"aifs-ens-control","suffix":""},{"model":"gfs","suffix":""},{"model":"icon-d2","suffix":"-de"},{"model":"icon-eu","suffix":"-de"},{"model":"ifs","suffix":"-de"},{"model":"ifs-short","suffix":"-de"},{"model":"gfs","suffix":"-de"}]')
+          event = os.environ['EVENT']
+          minimum = ''
+          if event == 'push':
+              request = json.loads(Path('.github/native-map-refresh.json').read_text())
+              if set(request) != {'product', 'minimumRunUtc', 'expiresAtUtc'}:
+                  raise SystemExit('Invalid native catch-up request')
+              product, minimum = request['product'], request['minimumRunUtc']
+              now = dt.datetime.now(dt.timezone.utc)
+              cycle = dt.datetime.fromisoformat(minimum)
+              expires = dt.datetime.fromisoformat(request['expiresAtUtc'])
+              if cycle.utcoffset() != dt.timedelta(0) or expires.utcoffset() != dt.timedelta(0) or not cycle <= now < expires <= now + dt.timedelta(hours=6):
+                  raise SystemExit('Expired/invalid native catch-up request; no import started')
+          else:
+              product = os.environ['PRODUCT']
+          if event in ('workflow_dispatch', 'push'):
+              items = [item for item in items if item['model'] + item['suffix'] == product]
+              if len(items) != 1:
+                  raise SystemExit('Unknown native product; no import started')
+              if minimum:
+                  items[0]['minimum'] = minimum
+          print('matrix=' + json.dumps({'include': items}, separators=(',', ':')))
+          PY
   import:
+    needs: plan
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {model: icon-d2, suffix: ''}
-          - {model: icon-eu, suffix: ''}
-          - {model: ifs, suffix: ''}
-          - {model: ifs-short, suffix: ''}
-          - {model: aifs, suffix: ''}
-          - {model: aifs-ens-control, suffix: ''}
-          - {model: gfs, suffix: ''}
-          - {model: icon-d2, suffix: '-de'}
-          - {model: icon-eu, suffix: '-de'}
-          - {model: ifs, suffix: '-de'}
-          - {model: ifs-short, suffix: '-de'}
-          - {model: gfs, suffix: '-de'}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,10 +119,13 @@ jobs:
           fi
           printf '%s\n' "$old" > "$RUNNER_TEMP/native-old"
       - name: Import source-resolution weather fields
+        env:
+          MINIMUM_RUN: ${{ matrix.minimum }}
         run: |
           args=()
           if [ '${{ matrix.suffix }}' = '-de' ]; then args+=(--germany); fi
           if [ -s "$RUNNER_TEMP/native-previous-run" ]; then previous=$(< "$RUNNER_TEMP/native-previous-run"); if [ -n "$previous" ]; then args+=(--previous-run "$previous"); fi; fi
+          if [ -n "$MINIMUM_RUN" ]; then args+=(--minimum-run "$MINIMUM_RUN"); fi
           if [ '${{ github.event_name }}' = 'pull_request' ]; then
             python scripts/ingest-native-maps.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-maps" --max-steps 2 "${args[@]}"
           else

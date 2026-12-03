@@ -25,3 +25,14 @@ for candidate in (now+dt.timedelta(hours=1),now-dt.timedelta(hours=20),now.repla
     else:raise AssertionError('A stale, future or timezone-free map cycle was accepted')
 assert max(hours)==384
 print('PASS: non-regressing native maps, stale/future refusal, exact upstream terminal inventory, real +384 h contract')
+
+# Recent archived IFS bytes can be used to smoke-test decoding and file layout,
+# but that age exemption never applies to a full operational update.
+historical=now-dt.timedelta(hours=21)
+assert a['publishable_cycle'](historical,None,'ifs',now,smoke=True)
+for old in (historical, now-dt.timedelta(hours=3)):
+    try:a['publishable_cycle'](old,None,'ifs',now,minimum=(now-dt.timedelta(hours=2)).isoformat())
+    except ValueError:pass
+    else:raise AssertionError('Expired/too-old recovery run was allowed')
+assert a['publishable_cycle'](now,None,'ifs',now,minimum=now.isoformat())
+print('PASS: strictly bounded production recovery; archive age only in decode smoke')
