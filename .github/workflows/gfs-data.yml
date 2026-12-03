@@ -5,7 +5,7 @@ on:
     - cron: '05 4,10,16,22 * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/gfs-data.yml', 'scripts/ingest-gfs.py', 'scripts/native-temperature.py', 'scripts/ingest-global-temperature.py']
+    paths: ['.github/workflows/gfs-data.yml', 'scripts/ingest-gfs.py', 'scripts/native-temperature.py', 'scripts/ingest-global-temperature.py', 'scripts/compact-publication-guard.py']
 permissions:
   contents: write
 concurrency:
@@ -13,10 +13,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Re-runs use the old event SHA by default. Import against the latest
+          # actual publication baseline instead of regenerating a conflicting tree.
+          ref: main
       - run: sudo apt-get update && sudo apt-get install -y python3-eccodes python3-numpy
       - run: /usr/bin/python3 scripts/ingest-gfs.py
       - run: python3 scripts/publish-model.py gfs
@@ -24,6 +29,12 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          decision=$(python3 scripts/compact-publication-guard.py gfs)
+          if [ "$decision" = "unchanged" ]; then
+            echo "Current cycle already published"
+            git restore --source=HEAD -- data/gfs.json data/gfs.json.gz data/gfs.meta.json
+            exit 0
+          fi
           git add data/gfs.json data/gfs.json.gz data/gfs.meta.json
           if git diff --cached --quiet; then exit 0; fi
           git commit -m 'Update NOAA GFS forecast'
