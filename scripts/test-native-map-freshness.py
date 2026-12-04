@@ -36,3 +36,47 @@ for old in (historical, now-dt.timedelta(hours=3)):
     else:raise AssertionError('Expired/too-old recovery run was allowed')
 assert a['publishable_cycle'](now,None,'ifs',now,minimum=now.isoformat())
 print('PASS: strictly bounded production recovery; archive age only in decode smoke')
+
+
+from urllib.error import HTTPError
+
+ready=a['choose_ready_native_ifs']
+cycle=now.replace(hour=0,minute=0,second=0,microsecond=0)
+previous=cycle-dt.timedelta(hours=12)
+core={'temp2','wind','rainTotal'}
+seen=[]
+waited=[]
+def source(run,h):
+    seen.append((run,h))
+    if h==12 and not waited:
+        raise HTTPError('https://example.test/ifs.index',404,'Not Found',{},None)
+    return [(None,(key,)) for key in (core-{'rainTotal'} if h==0 else core)]
+def frame(): pass
+api=dict(frame=frame,CORE=core,selected=lambda rows:iter(rows))
+index=source
+assert ready(api,[0,12,24],previous.isoformat(),now=lambda:now,wait=waited.append)==cycle
+assert waited==[60]
+assert seen==[(cycle,24),(cycle,0),(cycle,12),(cycle,12)],seen
+assert index(cycle,12)==source(cycle,12)
+seen.clear()
+waited.clear()
+index=source
+assert ready(api,[0,12,24],cycle.isoformat(),now=lambda:now,wait=waited.append)==cycle
+assert not seen and not waited
+
+# Persistently partial middle inventory: only retry that lead; no complete prior
+# when the manual floor requests this run. After 3 reads, fail, never write.
+def partial(run,h):
+    seen.append((run,h))
+    fields=core-{'wind'} if h==12 else core
+    return [(None,(key,)) for key in fields]
+index=partial
+try:
+    ready(api,[0,12,24],previous.isoformat(),cycle.isoformat(),now=lambda:now,wait=waited.append)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('Accepted incomplete IFS cycle')
+assert waited==[60,120]
+assert seen==[(cycle,24),(cycle,0),(cycle,12),(cycle,12),(cycle,12)],seen
+print('PASS: IFS complete preflight, delayed lead retry, cache reuse, strict floor and same-cycle no-op')
