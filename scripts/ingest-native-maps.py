@@ -1,7 +1,9 @@
-"""Independent, source-resolution model maps; one compressed file per field/lead.
+"""Independent model maps; one compressed file per field/lead.
 
 The map snapshot is a rolling generated product, not source code or an archive.
-No interpolation, downsampling or interpolation of time intervals.
+Rectangular source grids are preserved. ICON v1 is mapped from its native
+triangular grid to the established rectangular delivery schema and explicitly
+labelled. Temporal interpolation is never used.
 """
 import argparse
 import time
@@ -9,6 +11,7 @@ import urllib.error
 import datetime as dt
 import gzip
 import json
+import re
 import runpy
 from pathlib import Path
 import numpy as np
@@ -48,6 +51,25 @@ class Maps:
             tile_writer=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
             self.extended_points=tile_writer(self.root/'extended',model,run,self.meta['generated'],list(GFS_DE_EXTENDED_HOURS),size=12)
             self.meta['extendedPointHorizonHours']=GFS_DE_EXTENDED_HOURS[-1]
+
+    def record_icon_source_grid(self, provenance):
+        """Add remap provenance to both map and point manifests, not packet shapes."""
+        if provenance is None:
+            return  # Historical rectangular ICON data is not a remap.
+        if self.meta['model'] not in ('ICON-D2','ICON-EU'):
+            raise ValueError('ICON remap provenance for another model')
+        if not isinstance(provenance,dict):
+            raise ValueError('Missing ICON source-grid provenance')
+        if (provenance.get('type')!='unstructured_grid' or
+                not isinstance(provenance.get('uuid'),str) or
+                not re.fullmatch(r'[0-9a-f]{32}',provenance['uuid']) or
+                provenance.get('mapping')!='nearest-cell-center'):
+            raise ValueError('Invalid ICON source-grid remap provenance')
+        distance=provenance.get('maxDistanceKm')
+        if type(distance) not in (int,float) or not np.isfinite(distance) or distance<=0:
+            raise ValueError('Invalid ICON mapping distance')
+        self.meta['sourceGrid']=dict(provenance)
+        if self.points:self.points.meta['sourceGrid']=dict(provenance)
 
     def add(self,grid,h,frame,scales):
         if self.meta.get('grid',grid)!=grid:raise ValueError('Changing grid')
@@ -247,7 +269,8 @@ def main():
         run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
         if not publishable_cycle(run,args.previous_run,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
         writer=Maps(args.output,cfg['name'],run.isoformat(),hours,points=not args.germany,core_hours=core_hours)
-        api['model_data'](model,(stamp,offers),native=True,sink=writer.add,core_hours=core_hours)
+        generated=api['model_data'](model,(stamp,offers),native=True,sink=writer.add,core_hours=core_hours)
+        writer.record_icon_source_grid(generated.get('sourceGrid'))
     else:
         gfs=model=='gfs'
         api=(runpy.run_path(str(HERE/'ingest-gfs.py')) if gfs else

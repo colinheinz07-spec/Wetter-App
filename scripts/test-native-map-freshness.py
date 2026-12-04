@@ -80,3 +80,30 @@ else:
 assert waited==[60,120]
 assert seen==[(cycle,24),(cycle,0),(cycle,12),(cycle,12),(cycle,12)],seen
 print('PASS: IFS complete preflight, delayed lead retry, cache reuse, strict floor and same-cycle no-op')
+
+# Product provenance is metadata only; it must not alter the regular-grid
+# transport contract or leak onto the products whose source grids are regular.
+from tempfile import TemporaryDirectory
+Maps=a['Maps']
+with TemporaryDirectory() as work:
+    writer=Maps(Path(work)/'icon','ICON-D2',now.isoformat(),[0])
+    original=dict(writer.meta)
+    writer.record_icon_source_grid(None)
+    assert writer.meta==original and 'sourceGrid' not in writer.points.meta
+    source={'type':'unstructured_grid','uuid':'c6b12daa91ad64045b26c1b6452a2a20',
+            'mapping':'nearest-cell-center','maxDistanceKm':2.6}
+    writer.record_icon_source_grid(source)
+    assert writer.meta['sourceGrid']==writer.points.meta['sourceGrid']==source
+    assert {k:v for k,v in writer.meta.items() if k!='sourceGrid'}==original
+    assert 'grid' not in writer.points.meta
+    bad=({'uuid':'unknown'},{'mapping':'bilinear'},{'maxDistanceKm':float('nan')},
+         {'maxDistanceKm':True},{'maxDistanceKm':-1})
+    for override in bad:
+        try:writer.record_icon_source_grid({**source,**override})
+        except ValueError:pass
+        else:raise AssertionError('Malformed ICON provenance accepted')
+    other=Maps(Path(work)/'ifs','IFS',now.isoformat(),[0],points=False)
+    try:other.record_icon_source_grid(source)
+    except ValueError:pass
+    else:raise AssertionError('Non-ICON model accepted ICON provenance')
+print('PASS: explicit ICON map and point remap provenance without schema changes')

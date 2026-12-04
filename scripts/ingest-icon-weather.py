@@ -25,19 +25,20 @@ for name, cfg in api['MODELS'].items():
         continue
     stamp = dt.datetime.fromisoformat(d['run']).strftime('%Y%m%d%H')
     try:
-        offers = api['listing'](name, stamp[-2:], 'ww')
+        offers = api['listing'](name, stamp, 'ww')
     except Exception as exc:
         print(f'{name}: WW unavailable: {exc}', flush=True)
         continue
     x = g['west'] + np.arange(g['nx']) * g['step']
     y = g['south'] + np.arange(g['ny']) * g['step']
 
+    sampler=api['make_sampler'](name,stamp,x,y)
     def get(hour):
         url = offers.get((stamp, hour))
         if not url:
             return hour, None
         try:
-            return hour, api['pack'](api['sample_grib'](api['download'](url), x, y, stamp, hour), 1)
+            return hour, api['pack'](api['sample_field'](sampler,url,stamp,hour,'ww'), 1)
         except Exception as exc:
             print(f'{name} +{hour}: {exc}', flush=True)
             return hour, None

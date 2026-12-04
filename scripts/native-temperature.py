@@ -23,17 +23,18 @@ def add_frame(tiles,grid,h,field,values,pack):
         for i in range(0,grid['nx'],SIZE):
             tiles.setdefault(f'{i//SIZE}-{j//SIZE}',{}).setdefault(str(h),{})[field]=pack(values[j:j+SIZE,i:i+SIZE],.1)
 
-def publish(root,model,run,hours,grid,tiles,maps,extrema=None):
+def publish(root,model,run,hours,grid,tiles,maps,extrema=None,*,source_grid=None):
     root=Path(root);root.mkdir(parents=True,exist_ok=True)
     generated=dt.datetime.now(dt.timezone.utc).isoformat()
     meta=dict(schema=1,model=model,run=run,generated=generated,grid=grid,tileSize=SIZE,hours=hours,mapHours=sorted(maps),extremaWindowHours=extrema)
+    if source_grid is not None:meta['sourceGrid']=source_grid
     for key,frames in tiles.items():
         if not all('temp2' in frames.get(str(h),{}) for h in hours):raise ValueError('Incomplete temperature tile')
         write_gzip(root/(key+'.json.gz'),dict(schema=1,run=run,generated=generated,key=key,frames=frames))
     for h,packed in maps.items():
         write_gzip(root/(f'map-{h}.json.gz'),dict(schema=1,run=run,generated=generated,hour=h,temp2=packed))
     (root/'index.json').write_text(json.dumps(meta,separators=(',',':')))
-    print(f'{model}: {len(tiles)} tiles, {len(maps)} original-grid map steps, {run}',flush=True)
+    print(f'{model}: {len(tiles)} tiles, {len(maps)} map steps, {run}',flush=True)
 
 def already(root,run,hours):
     p=Path(root)/'index.json'
