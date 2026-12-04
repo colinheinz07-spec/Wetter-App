@@ -1,11 +1,20 @@
 name: NOAA GFS model data
 on:
   workflow_dispatch:
+    inputs:
+      compact_only:
+        description: 'Refresh only the compact GFS forecast, not original-grid temperatures'
+        type: boolean
+        default: false
+      minimum_run_utc:
+        description: 'Verified minimum model cycle (UTC ISO timestamp); required in compact-only mode'
+        type: string
+        required: false
   schedule:
     - cron: '05 4,10,16,22 * * *'
   push:
     branches: [main]
-    paths: ['.github/workflows/gfs-data.yml', 'scripts/ingest-gfs.py', 'scripts/native-temperature.py', 'scripts/ingest-global-temperature.py', 'scripts/compact-publication-guard.py']
+    paths: ['scripts/ingest-gfs.py', 'scripts/native-temperature.py', 'scripts/ingest-global-temperature.py', 'scripts/compact-publication-guard.py']
 permissions:
   contents: write
 concurrency:
@@ -23,8 +32,40 @@ jobs:
           # actual publication baseline instead of regenerating a conflicting tree.
           ref: main
       - run: sudo apt-get update && sudo apt-get install -y python3-eccodes python3-numpy
+      - name: Preflight the selected compact cycle
+        if: github.event_name == 'workflow_dispatch' && inputs.compact_only
+        env:
+          MINIMUM_RUN_UTC: ${{ inputs.minimum_run_utc }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import datetime as dt
+          import os, runpy
+          now = dt.datetime.now(dt.timezone.utc)
+          floor = dt.datetime.fromisoformat(os.environ['MINIMUM_RUN_UTC'])
+          if (floor.utcoffset() != dt.timedelta(0) or not dt.timedelta(0) <= now - floor <= dt.timedelta(hours=16)
+                  or floor.hour % 6 or floor.minute or floor.second or floor.microsecond):
+              raise SystemExit('Expected a recent standard GFS UTC cycle')
+          run = runpy.run_path('scripts/ingest-gfs.py')['choose_run']()
+          if run < floor:
+              raise SystemExit(f'GFS source {run.isoformat()} precedes verified lower bound {floor.isoformat()}')
+          print(f'GFS compact source candidate: {run.isoformat()}')
+          PY
       - run: /usr/bin/python3 scripts/ingest-gfs.py
       - run: python3 scripts/publish-model.py gfs
+      - name: Recheck manual compact output before publication
+        if: github.event_name == 'workflow_dispatch' && inputs.compact_only
+        env:
+          MINIMUM_RUN_UTC: ${{ inputs.minimum_run_utc }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json, os
+          from pathlib import Path
+          run = dt.datetime.fromisoformat(json.loads(Path('data/gfs.meta.json').read_text())['run'])
+          floor = dt.datetime.fromisoformat(os.environ['MINIMUM_RUN_UTC'])
+          if run < floor:
+              raise SystemExit(f'GFS compact output {run.isoformat()} precedes required cycle {floor.isoformat()}')
+          PY
       - name: Publish verified forecast
         run: |
           git config user.name 'github-actions[bot]'
@@ -40,8 +81,10 @@ jobs:
           git commit -m 'Update NOAA GFS forecast'
           python3 scripts/push-data-commit.py
       - name: Import original-grid temperature fields
+        if: github.event_name != 'workflow_dispatch' || !inputs.compact_only
         run: /usr/bin/python3 scripts/ingest-global-temperature.py --model gfs
       - name: Publish original-grid temperature fields
+        if: github.event_name != 'workflow_dispatch' || !inputs.compact_only
         run: |
           git add data/gfs-temperature
           if git diff --cached --quiet; then exit 0; fi
