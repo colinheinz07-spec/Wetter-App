@@ -1,5 +1,13 @@
 # Unabhängige Stichprobe: archivierte Ortsprognosen gegen DWD SYNOP
 
+Der geplante, rein lesende Lauf meldet in `inputReadiness` getrennt das
+Alter der Modellinitialisierung, das Alter der Archivaufnahme und die Anzahl
+unterschiedlicher archivierter Läufe. Für native ICON-D2-Punkte gilt 6 h,
+für ICON-EU 12 h. Frische Messdaten oder ein erfolgreicher Workflow machen
+ein altes Modell nicht aktuell. Weniger als zwei archivierte Läufe werden
+als fehlender Mehrlaufnachweis gekennzeichnet; zwei oder mehr Läufe sind
+für sich noch kein Nachweis lückenloser automatischer Aktualisierung.
+
 Der Prüfer arbeitet ausschließlich lokal und liest bereits vorhandene, auf konkrete
 GitHub-Commits festgelegte Archive. Er startet keine Importe, veröffentlicht keine
 Daten und nimmt keine Kalibrierung vor. Die Ausgabe ist ein QA-Protokoll, keine

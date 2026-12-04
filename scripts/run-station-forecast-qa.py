@@ -27,6 +27,9 @@ expected_model = {'d2': 'ICON-D2', 'eu': 'ICON-EU'}
 compressed_limits = {'d2': 512 * 1024, 'eu': 512 * 1024, 'obs': 3 * 1024 * 1024}
 sha_pattern = r'[0-9a-f]{40}'
 expiry_seconds = 3 * 3600
+# Same run-age limits as the dispatcher for native point products. These
+# describe the input to verification, not the skill of its forecasts.
+point_run_max_age = {'d2': 6 * 3600, 'eu': 12 * 3600}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -75,6 +78,25 @@ def fetch(key, freeze, root, qa):
     return key, (packet, info)
 
 
+def archive_readiness(key, archive, info, qa, as_of):
+    run_age = as_of - qa['ts'](info['latestRun'])
+    capture_age = as_of - qa['ts'](info['latestCapture'])
+    limit = point_run_max_age[key]
+    captured_runs = {
+        s['run'] for s in archive['snapshots']
+        if qa['ts'](s['run']) <= qa['ts'](s['capturedAt']) <= as_of
+    }
+    return {
+        'latestRunAgeSeconds': round(run_age),
+        'latestCaptureAgeSeconds': round(capture_age),
+        'runAgeLimitSeconds': limit,
+        'freshness': ('invalid-clock' if not run_age >= capture_age >= 0
+                      else 'stale' if run_age > limit else 'within-limit'),
+        'distinctCapturedRuns': len(captured_runs),
+        'multipleCapturedRuns': len(captured_runs) > 1,
+    }
+
+
 def score(packets, qa, as_of, freeze):
     obs, obs_info = packets['obs']
     marker = obs.get('temperatureSensorHeightM')
@@ -95,12 +117,20 @@ def score(packets, qa, as_of, freeze):
     for key in expected_model:
         archive, info = packets[key]
         rows, exclusions = qa['matched_rows'](archive, index, as_of, verified_2m)
+        readiness = archive_readiness(key, archive, info, qa, as_of)
+        if not freeze:
+            if readiness['freshness'] != 'within-limit':
+                print(f"::warning::{expected_model[key]} point archive freshness: {readiness['freshness']}. "
+                      'Historical scores do not verify current model supply.')
+            if not readiness['multipleCapturedRuns']:
+                print(f'::warning::{expected_model[key]} has fewer than two prospectively captured runs; '
+                      'archive continuity is not established.')
         if not any(row['pairs'] for row in rows):
             print(f'::warning::{expected_model[key]} has no matched prospectively archived observations.')
         result['models'][expected_model[key]] = {**info, 'archivedRuns': len(archive['snapshots']),
             'fixedArchiveSites': len(archive['stations']),
             'pairedSiteTimes': sum(bool(row['pairs']) for row in rows),
-            'excludedArchivedLeads': exclusions, 'scores': qa['summarize'](rows)}
+            'inputReadiness': readiness, 'excludedArchivedLeads': exclusions, 'scores': qa['summarize'](rows)}
     return result
 
 

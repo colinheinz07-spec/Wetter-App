@@ -73,4 +73,20 @@ with tempfile.TemporaryDirectory() as dest:
  p.write_text(json.dumps(observation))
  parsed,digest=api['disk_packet'](p)
  assert parsed==observation and len(digest)==64
+
+# Readiness is distinct from skill, uses the initialization timestamp rather
+# than the GitHub commit time, and does not infer a third automatic cycle.
+runner=runpy.run_path(str(here/'run-station-forecast-qa.py'))
+snap=data['snapshots'][0]
+info={'latestRun':snap['run'],'latestCapture':snap['capturedAt']}
+probe=runner['archive_readiness']
+assert probe('d2',data,info,api,api['ts'](snap['run'])+9*3600)['freshness']=='stale'
+assert probe('eu',data,info,api,api['ts'](snap['run'])+9*3600)['freshness']=='within-limit'
+assert not probe('d2',data,info,api,as_of)['multipleCapturedRuns']
+assert probe('d2',data,info,api,api['ts'](snap['run'])+6*3600)['freshness']=='within-limit'
+assert probe('d2',data,info,api,api['ts'](snap['run'])+6*3600+1)['freshness']=='stale'
+assert probe('d2',newer,info,api,as_of)['multipleCapturedRuns']
+future_info={**info,'latestCapture':'2026-12-04T10:00:00Z'}
+assert probe('d2',data,future_info,api,as_of)['freshness']=='invalid-clock'
+assert not probe('d2',empty,info,api,as_of)['multipleCapturedRuns']
 print('PASS: real archive and observation alignment, frost/visibility/snow, 2 m opt-in, no hindsight, strict units and coordinates')
