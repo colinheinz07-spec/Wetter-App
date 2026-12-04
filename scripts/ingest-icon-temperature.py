@@ -1,4 +1,4 @@
-"""Publish ICON-D2 and ICON-EU temperatures on the original DWD regular grid in small tiles.
+"""Publish ICON-D2 and ICON-EU temperatures on the app’s regular target grid in small tiles.
 
 The matching hourly forecast supplies the run and horizon. Tiles never combine
 different initializations or silently replace missing original values.
@@ -21,6 +21,8 @@ SIZE = NATIVE['SIZE']
 
 def build(run, hours, offers, model="icon-d2"):
     stamp = dt.datetime.fromisoformat(run).strftime('%Y%m%d%H')
+    x,y=API['native_axes'](model,API['MODELS'][model])
+    sampler=API['make_sampler'](model,stamp,x,y)
     def read(task):
         var, hour = task
         url = offers[var].get((stamp, hour))
@@ -29,13 +31,8 @@ def build(run, hours, offers, model="icon-d2"):
             return None
         interval = None if var == 't_2m' else ((hour-1)//6*6, 'min' if var == 'tmin_2m' else 'max')
         try:
-            x, y, values = API['sample_grib'](API['download'](url), None, None, stamp, hour, interval)
-            # Crop to the app's ICON-D2 domain, retaining the original grid
-            # (and one border cell for the nearest-cell lookup).
-            west, east, south, north = API['MODELS'][model]['bounds']
-            ix = np.flatnonzero((x>=west-1.01*abs(x[1]-x[0]))&(x<=east+1.01*abs(x[1]-x[0])))
-            iy = np.flatnonzero((y>=south-1.01*abs(y[1]-y[0]))&(y<=north+1.01*abs(y[1]-y[0])))
-            return hour, FIELDS[var], x[ix], y[iy], values[np.ix_(iy,ix)]-273.15
+            values=API['sample_field'](sampler,url,stamp,hour,var,interval)
+            return hour,FIELDS[var],x,y,values-273.15
         except Exception:
             if var == 't_2m': raise
             return None
@@ -57,7 +54,7 @@ def build(run, hours, offers, model="icon-d2"):
             NATIVE['add_frame'](tiles,grid,h,field,values,API['pack'])
             if field=='temp2':maps[h]=API['pack'](values,.1)
     if not grid or not tiles: raise ValueError('No temperature data')
-    return grid, tiles, maps
+    return grid, tiles, maps, sampler.metadata()
 
 
 def main():
@@ -75,11 +72,11 @@ def main():
         root=Path('data')/(model+suffix)
         run,hours=latest['run'],latest['hours']
         if NATIVE['already'](root,run,hours):continue
-        cycle=dt.datetime.fromisoformat(run).strftime('%H')
+        cycle=dt.datetime.fromisoformat(run).strftime('%Y%m%d%H')
         try:
             offers={v:API['listing'](model,cycle,v) for v in FIELDS}
-            grid,tiles,maps=build(run,hours,offers,model)
-            NATIVE['publish'](root,latest['model'],run,hours,grid,tiles,maps,6)
+            grid,tiles,maps,source_grid=build(run,hours,offers,model)
+            NATIVE['publish'](root,latest['model'],run,hours,grid,tiles,maps,6,source_grid=source_grid)
         except Exception as e:
             if i==0:raise
             print(f'Anchor temperature data unavailable: {e}',flush=True)

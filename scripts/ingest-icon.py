@@ -11,6 +11,8 @@ import datetime as dt
 import json
 import os
 import re
+import runpy
+import urllib.error
 import tempfile
 import time
 import urllib.request
@@ -18,7 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = "https://opendata.dwd.de/weather/nwp"
+V1 = runpy.run_path(str(Path(__file__).with_name("icon-v1.py")))
+ROOT = V1["ROOT"]
 MODELS = {
     "icon-d2": dict(name="ICON-D2", hours=list(range(0, 49, 3)), bounds=(3.8, 16.7, 46.3, 55.8), delta=.10),
     "icon-eu": dict(name="ICON-EU", hours=list(range(0, 121, 6)), bounds=(-25, 42, 34, 71), delta=.40),
@@ -55,49 +58,83 @@ def download(url):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "WetterApp-Prototype/1.0"}), timeout=45) as response:
                 return response.read()
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
+                raise
             if attempt == 2:
                 raise
             time.sleep(2 * (attempt + 1))
 
 
-def listing(model, run, variable):
-    directory = f"{ROOT}/{model}/grib/{run}/{variable}/"
-    return {(stamp, int(hour)): directory + name for name, stamp, hour in FILENAME.findall(download(directory).decode("utf8"))}
+def listing(model, stamp, variable):
+    if variable == 'vis': return {}  # withdrawn for ICON-D2 and ICON-EU
+    try:
+        return {(stamp,h):url for h,url in V1['inventory'](download,model,variable,stamp).items()}
+    except urllib.error.HTTPError as exc:
+        if exc.code!=404: raise
+        return {}
 
 
-def pressure_listing(model, run, variable):
-    directory = f"{ROOT}/{model}/grib/{run}/{variable}/"
-    return {(stamp,int(hour),int(level)):directory+name for name,stamp,hour,level in PRESSURE_FILENAME.findall(download(directory).decode("utf8"))}
+def pressure_listing(model, stamp, variable, levels=None):
+    levels=levels or PRESSURE[variable]
+    out={}
+    for level in levels:
+        try:
+            index=V1['inventory'](download,model,variable,stamp,level)
+        except urllib.error.HTTPError as exc:
+            if exc.code!=404: raise
+            continue
+        out.update({(stamp,h,level):url for h,url in index.items()})
+    return out
 
 
 def choose_run(model, hours, now=None, source=None):
-    """Select newest COMPLETE initialization by date, then hour.
-
-    DWD directories are keyed only by UTC hour and may contain yesterday's
-    complete cycle while today's cycle is still uploading.
-    """
+    """Select the newest complete dated initialization; reject partial runs."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    source = source or listing
     cycle=3 if model=='icon-d2' else 6
     base=now.replace(hour=now.hour//cycle*cycle,minute=0,second=0,microsecond=0)
     by_hour={}
     for lag in range(0,49,cycle):
         candidate=base-dt.timedelta(hours=lag)
-        if now-candidate>dt.timedelta(hours=48):break
-        run=candidate.strftime('%H');stamp=candidate.strftime('%Y%m%d%H')
-        if run not in by_hour:
+        stamp=candidate.strftime('%Y%m%d%H')
+        # Existing callers/tests may inject the older hour-keyed inventory.
+        key=stamp if source is None else candidate.strftime('%H')
+        if key not in by_hour:
             try:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                    by_hour[run]=dict(zip(VARIABLES,pool.map(lambda v:source(model,run,v),VARIABLES)))
-            except Exception as exc:
-                print(f"{model} {run}: directory unavailable: {exc}",flush=True)
-                by_hour[run]={}
-        offers=by_hour[run]
-        if offers and all((stamp,h) in offers[v] for v in VARIABLES for h in hours if not (v=='tot_prec' and h==0)):
+                    by_hour[key]=dict(zip(VARIABLES,pool.map(lambda v:(source or listing)(model,key,v),VARIABLES)))
+            except (OSError,ValueError) as exc:
+                print(f"{model} {stamp}: directory unavailable: {exc}",flush=True)
+                by_hour[key]={}
+        offers=by_hour[key]
+        if offers and all((stamp,h) in offers[v] for v in VARIABLES for h in hours if not (source is not None and v=='tot_prec' and h==0)):
             print(f'{model}: newest complete initialization {stamp}',flush=True)
             return stamp,offers
     raise RuntimeError(f"No complete recent {model} run available")
+
+
+def native_axes(model, config):
+    """Preserve the previous packet axes as a target, not as the source grid."""
+    west,east,south,north=config['bounds']
+    if model=='icon-d2':
+        x0,y0,step=3.8,46.3,.02
+    else:
+        x0,y0,step=-23.5,34.,.0625
+    def axis(anchor,lo,hi):
+        i=max(0,int(np.ceil((lo-anchor)/step-1e-8)))
+        j=int(np.floor((hi-anchor)/step+1e-8))
+        return anchor+np.arange(i,j+1)*step
+    return axis(x0,west,east),axis(y0,south,north)
+
+
+def make_sampler(model, stamp, x, y):
+    return V1['Grid'](download,model,stamp,x,y)
+
+
+def sample_field(sampler, url, stamp, hour, variable, interval=None, *, level=None):
+    return sampler.sample(download(url),stamp,hour,interval,
+                          wind=variable in ('u','v','u_10m','v_10m'),
+                          accumulated=variable in ('tot_prec','snow_gsp','snow_con'),level=level)
 
 
 def target_grid(config):
@@ -168,18 +205,11 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
     cfg=MODELS[model]; hours=cfg["hours"]; x,y=target_grid(cfg)
     stamp,offers=selected or choose_run(model,hours)
     if native:
-        xx,yy,_=sample_grib(download(offers['t_2m'][stamp,0]),None,None,stamp,0)
-        west,east,south,north=cfg['bounds']
-        x=xx[(xx>=west-1e-5)&(xx<=east+1e-5)];y=yy[(yy>=south-1e-5)&(yy<=north+1e-5)]
+        x,y=native_axes(model,cfg)
+    sampler=make_sampler(model,stamp,x,y)
     grid=dict(west=float(x[0]),south=float(y[0]),step=float(x[1]-x[0]) if native else cfg['delta'],nx=len(x),ny=len(y),scale=.1,missing=-32768)
-    if native and (not np.allclose(np.diff(x),grid['step'],atol=1e-6) or not np.allclose(np.diff(y),grid['step'],atol=1e-6)):raise ValueError('Nonuniform native grid')
-    def read(blob,hh,interval=None):
-        if not native:return sample_grib(blob,x,y,stamp,hh,interval)
-        xx,yy,values=sample_grib(blob,None,None,stamp,hh,interval)
-        ix=np.searchsorted(xx,x-1e-6);iy=np.searchsorted(yy,y-1e-6)
-        if (ix>=len(xx)).any() or (iy>=len(yy)).any() or not np.allclose(xx[ix],x,rtol=0,atol=1e-6) or not np.allclose(yy[iy],y,rtol=0,atol=1e-6):raise ValueError('Native field grid differs')
-        if not np.isclose(xx[1]-xx[0],grid['step'],rtol=0,atol=1e-6) or not np.isclose(yy[1]-yy[0],grid['step'],rtol=0,atol=1e-6):raise ValueError('Native field resolution differs')
-        return values[np.ix_(iy,ix)]
+    def read(url,hh,variable,interval=None,*,level=None):
+        return sample_field(sampler,url,stamp,hh,variable,interval,level=level)
     # More low-level pressure surfaces are essential for AGL wind/parcel
     # profiles. Keep the large legacy European snapshot within its size cap.
     detailed=native and (model=='icon-d2' or cfg['bounds'][0]>0)
@@ -192,19 +222,17 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
     orog=None
     if native:
         try:
-            directory=f'{ROOT}/{model}/grib/{stamp[-2:]}/hsurf/'
-            matches=re.findall(r'href="([^"]*regular-lat-lon_time-invariant_(\d{10})[^"]*\.grib2\.bz2)"',download(directory).decode('utf8'))
-            name=next(name for name,cycle in matches if cycle==stamp)
-            orog=read(download(directory+name),0)
+            url=listing(model,stamp,'hsurf').get((stamp,0))
+            if url:orog=read(url,0,'hsurf')
         except Exception as exc:print(f'Optional {model} model terrain: {exc}',flush=True)
     def optional_listing(v):
-        try: return v,listing(model,stamp[-2:],v)
+        try: return v,listing(model,stamp,v)
         except Exception as exc:
             print(f"Optional {model} {v}: {exc}",flush=True);return v,{}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         extra_offers=dict(pool.map(optional_listing,extras))
     def pressure_offer(v):
-        try:return v,pressure_listing(model,stamp[-2:],v)
+        try:return v,pressure_listing(model,stamp,v,pressure_specs[v])
         except Exception as exc:
             print(f"Optional pressure {model} {v}: {exc}",flush=True);return v,{}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -214,17 +242,13 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
     for hour in hours:
         core=core_hours is None or hour in core_hours
         def get(variable):
-            if variable=="tot_prec" and hour==0:
-                return variable,None
             if not core and (stamp,hour) not in offers[variable]:return variable,None
-            return variable,read(download(offers[variable][stamp,hour]),hour)
+            return variable,read(offers[variable][stamp,hour],hour,variable)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             fields=dict(pool.map(get,VARIABLES))
         temp=fields["t_2m"]-273.15 if fields['t_2m'] is not None else None
         dew=fields["td_2m"]-273.15 if fields['td_2m'] is not None else None
         precip=fields["tot_prec"]
-        if hour==0 and precip is None:
-            precip=np.where(np.isfinite(temp),0,np.nan)
         wind=fields['u_10m'] is not None and fields['v_10m'] is not None
         # Preserve true cumulative values; interval amounts are differences.
         frames[str(hour)]={key:pack(value,scale) for key,value,scale in (
@@ -241,7 +265,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
                 key,factor,offset,scale=extras[variable]
                 if key in ('tmin','tmax') and hour==0:return None
                 interval=((hour-1)//6*6,'min' if key=='tmin' else 'max') if key in ('tmin','tmax') else None
-                values=read(download(url),hour,interval)
+                values=read(url,hour,variable,interval)
                 return key,pack(values*factor+offset,scale)
             except Exception as exc:
                 print(f"Optional {model} {variable} +{hour}: {exc}",flush=True);return None
@@ -254,7 +278,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
             if not url:return None
             try:
                 key,factor,offset=spec
-                values=read(download(url),hour)
+                values=read(url,hour,variable,level=level)
                 return key,values*factor+offset
             except Exception as exc:
                 print(f"Optional pressure {model} {variable} {level} +{hour}: {exc}",flush=True);return None
@@ -273,7 +297,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
         if sink is not None:sink(grid,hour,frames.pop(str(hour)),{**{key:scale for key,_,_,scale in extras.values()},'orog':1})
         print(f"{model} +{hour:03d}h",flush=True)
     start=dt.datetime.strptime(stamp,"%Y%m%d%H").replace(tzinfo=dt.timezone.utc)
-    return dict(schema=1,model=cfg["name"],source="Deutscher Wetterdienst (DWD) Open Data",sourceUrl=f"{ROOT}/{model}/",run=start.isoformat(),generated=dt.datetime.now(dt.timezone.utc).isoformat(),grid=grid,scales={key:scale for key,_,_,scale in EXTRA.values()},extremaWindowHours=6,hours=hours,frames=frames)
+    return dict(schema=1,model=cfg["name"],source="Deutscher Wetterdienst (DWD) Open Data",sourceUrl=f"{ROOT}/{model}/",sourceGrid=sampler.metadata(),run=start.isoformat(),generated=dt.datetime.now(dt.timezone.utc).isoformat(),grid=grid,scales={key:scale for key,_,_,scale in EXTRA.values()},extremaWindowHours=6,hours=hours,frames=frames)
 
 
 def main():

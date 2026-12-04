@@ -26,7 +26,7 @@ def timestamp(s):return dt.datetime.fromisoformat(s)
 
 def listing(model,stamp,variables):
     def load(v):
-        try:return v,api['listing'](model,stamp[-2:],v)
+        try:return v,api['listing'](model,stamp,v)
         except Exception as exc:
             print(f'{model} {v}: {exc}',flush=True);return v,{}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:return dict(pool.map(load,variables))
@@ -35,9 +35,11 @@ def build(model,stamp,hours,offers,existing):
     cfg=api['MODELS'][model];x,y=api['target_grid'](cfg)
     grid=dict(west=float(x[0]),south=float(y[0]),step=cfg['delta'],nx=len(x),ny=len(y),scale=.1,missing=-32768)
     run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
-    candidates=[d for d in existing if timestamp(d['run'])==run and d['grid']==grid]
+    sampler=api['make_sampler'](model,stamp,x,y)
+    source_grid=sampler.metadata()
+    candidates=[d for d in existing if timestamp(d['run'])==run and d['grid']==grid and d.get('sourceGrid')==source_grid]
     extra=listing(model,stamp,EXTRA)
-    def read(v,h):return api['sample_grib'](api['download'](offers[v][stamp,h]),x,y,stamp,h)
+    def read(v,h):return api['sample_field'](sampler,offers[v][stamp,h],stamp,h,v)
     def frame(h):
         reuse=next((d for d in candidates if str(h) in d['frames'] and all(k in d['frames'][str(h)] for k in CORE)),None)
         if reuse:
@@ -45,24 +47,23 @@ def build(model,stamp,hours,offers,existing):
             result={k:field[k] for k in (*CORE,*(v[0] for v in EXTRA.values())) if k in field and (k not in ('tmin','tmax') or reuse.get('extremaWindowHours')==6)}
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                vals=dict(zip(BASE,pool.map(lambda v:None if v=='tot_prec' and h==0 else read(v,h),BASE)))
+                vals=dict(zip(BASE,pool.map(lambda v:read(v,h),BASE)))
             t=vals['t_2m']-273.15;u,v=vals['u_10m'],vals['v_10m'];rain=vals['tot_prec']
             if not np.isfinite(t).any():raise ValueError('Empty temperature grid')
-            if rain is None:rain=np.where(np.isfinite(t),0,np.nan)
             result={k:api['pack'](a,.1) for k,a in [('temp2',t),('dew',vals['td_2m']-273.15),('wind',np.hypot(u,v)*3.6),('winddir',(np.degrees(np.arctan2(-u,-v))+360)%360),('slp',vals['pmsl']/100),('rainTotal',rain),('cloud',vals['clct'])]}
         def optional(v):
             k,factor,offset,scale=EXTRA[v];url=extra[v].get((stamp,h))
             if k in ('tmin','tmax') and h==0:return None
             if k in result or not url:return None
             interval=((h-1)//6*6,'min' if k=='tmin' else 'max') if k in ('tmin','tmax') else None
-            try:return k,api['pack'](api['sample_grib'](api['download'](url),x,y,stamp,h,interval)*factor+offset,scale)
+            try:return k,api['pack'](api['sample_field'](sampler,url,stamp,h,v,interval)*factor+offset,scale)
             except Exception as exc:print(f'{model} +{h} {v}: {exc}',flush=True);return None
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:result.update(r for r in pool.map(optional,EXTRA) if r)
         print(f'{model} hourly {stamp} +{h:02d}',flush=True)
         return str(h),result
     # Four simultaneous GRIB transfers, bounded memory.
     frames=dict(frame(h) for h in hours)
-    return dict(schema=1,model=cfg['name'],source='DWD Open Data · stündliche Vorhersage',run=run.isoformat(),generated=NOW.isoformat(),grid=grid,scales={k:s for k,_,_,s in EXTRA.values()},extremaWindowHours=6,hours=hours,frames=frames)
+    return dict(schema=1,model=cfg['name'],source='DWD Open Data · stündliche Vorhersage',run=run.isoformat(),generated=NOW.isoformat(),grid=grid,sourceGrid=source_grid,scales={k:s for k,_,_,s in EXTRA.values()},extremaWindowHours=6,hours=hours,frames=frames)
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--model',choices=('icon-d2','icon-eu'));args=parser.parse_args()

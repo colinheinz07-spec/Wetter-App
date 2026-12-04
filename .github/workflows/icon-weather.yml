@@ -17,8 +17,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y python3-eccodes python3-numpy
-      - run: /usr/bin/python3 scripts/ingest-icon-weather.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'eccodes>=2.42' numpy scipy
+      - run: python scripts/ingest-icon-weather.py
       - name: Publish matching-run weather codes
         run: |
           if [ ! -f data/icon-weather.json ]; then exit 0; fi

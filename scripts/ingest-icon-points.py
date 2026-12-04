@@ -1,7 +1,7 @@
 """Build native hourly location forecasts directly from DWD GRIB2 Open Data.
 
-Use the same original coordinates for every field, including precipitation,
-temperature, wind, humidity and visibility. No weather stations or regridding.
+Map verified native ICON cells to the existing point-tile grid.
+The shared nearest-cell table preserves cumulative and categorical inputs.
 """
 import argparse
 import concurrent.futures as cf
@@ -29,28 +29,22 @@ def build(model,stamp,offers,hours,output):
     run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc).isoformat()
     gen=dt.datetime.now(dt.timezone.utc).isoformat()
     def listing(v):
-        try: return v,API['listing'](model,stamp[-2:],v)
+        try: return v,API['listing'](model,stamp,v)
         except Exception as exc: print(f'{v}: {exc}',flush=True);return v,{}
     with cf.ThreadPoolExecutor(max_workers=5) as pool: extra=dict(pool.map(listing,EXTRA))
-    x,y,_=API['sample_grib'](API['download'](offers['t_2m'][stamp,0]),None,None,stamp,0)
-    west,east,south,north=API['MODELS'][model]['bounds']
-    # Include the border cell for nearest-coordinate selection.
-    ix=np.flatnonzero((x>=west-abs(x[1]-x[0]))&(x<=east+abs(x[1]-x[0])))
-    iy=np.flatnonzero((y>=south-abs(y[1]-y[0]))&(y<=north+abs(y[1]-y[0])))
-    xx,yy=x[ix],y[iy];step=float(xx[1]-xx[0])
-    if not np.allclose(np.diff(xx),step,atol=1e-6) or not np.allclose(np.diff(yy),step,atol=1e-6):raise ValueError('Irregular native grid')
+    xx,yy=API['native_axes'](model,API['MODELS'][model]);step=float(xx[1]-xx[0])
+    sampler=API['make_sampler'](model,stamp,xx,yy)
     grid=dict(west=float(xx[0]),south=float(yy[0]),step=step,nx=len(xx),ny=len(yy),scale=.1,missing=-32768)
     writer=PointTiles(output,API['MODELS'][model]['name'],run,gen,hours,extrema=6,quick=True)
+    writer.meta['sourceGrid']=sampler.metadata()
     scales={k:s for k,_,_,s in EXTRA.values()}
-    def read(url,h,interval=None):
-        a,b,v=API['sample_grib'](API['download'](url),None,None,stamp,h,interval)
-        if not np.array_equal(a,x) or not np.array_equal(b,y): raise ValueError('Native grid mismatch')
-        return v[np.ix_(iy,ix)]
+    def read(url,h,variable,interval=None):
+        return API['sample_field'](sampler,url,stamp,h,variable,interval)
     with cf.ThreadPoolExecutor(max_workers=5) as pool:
         for h in hours:
-            def core(v): return v,None if v=='tot_prec' and h==0 else read(offers[v][stamp,h],h)
+            def core(v): return v,read(offers[v][stamp,h],h,v)
             values=dict(pool.map(core,CORE));t=values['t_2m']-273.15;u,v=values['u_10m'],values['v_10m']
-            rain=values['tot_prec'] if h else np.where(np.isfinite(t),0,np.nan)
+            rain=values['tot_prec']
             arrays=dict(temp2=t,dew=values['td_2m']-273.15,wind=np.hypot(u,v)*3.6,
                         winddir=(np.degrees(np.arctan2(-u,-v))+360)%360,slp=values['pmsl']/100,cloud=values['clct'],rainTotal=rain)
             def optional(var):
@@ -60,7 +54,7 @@ def build(model,stamp,offers,hours,output):
                 if not url:return None
                 key,factor,offset,_=EXTRA[var]
                 interval=((h-1)//6*6,'min' if var=='tmin_2m' else 'max') if var in ('tmin_2m','tmax_2m') else None
-                try:return key,read(url,h,interval)*factor+offset
+                try:return key,read(url,h,var,interval)*factor+offset
                 except Exception as exc:print(f'{var} +{h}: {exc}',flush=True);return None
             arrays.update(r for r in pool.map(optional,EXTRA) if r)
             if 'rh2' not in arrays:

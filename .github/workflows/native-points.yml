@@ -5,7 +5,7 @@ on:
     - cron: '35 2,5,8,11,14,17,20,23 * * *'
   push:
     branches: [main]
-    paths: ['scripts/icon-freshness.py','scripts/ingest-icon-points.py','scripts/native-point.py','scripts/archive-point-qa.py','.github/workflows/native-points.yml']
+    paths: ['scripts/icon-v1.py','scripts/ingest-icon.py','scripts/icon-freshness.py','scripts/ingest-icon-points.py','scripts/native-point.py','scripts/archive-point-qa.py','.github/workflows/native-points.yml']
 permissions:
   contents: write
 concurrency:
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install 'eccodes>=2.42' numpy
+      - run: pip install 'eccodes>=2.42' numpy scipy
       - name: Prepare generated-only snapshot
         env:
           GH_TOKEN: ${{ github.token }}
