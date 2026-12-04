@@ -23,7 +23,7 @@ on:
     branches: [main]
     paths: ['.github/native-map-refresh.json']
   pull_request:
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/check-native-snapshot-size.py', '.github/native-map-refresh.json']
+    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/check-native-snapshot-size.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
 permissions:
@@ -95,7 +95,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install 'eccodes>=2.42' numpy
+      - run: pip install 'eccodes>=2.42' numpy 'scipy>=1.13'
       - name: Verify GFS extension preserves exact source values
         if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
         run: python scripts/test-gfs-de-extended-points.py
