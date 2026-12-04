@@ -4,6 +4,8 @@ The map snapshot is a rolling generated product, not source code or an archive.
 No interpolation, downsampling or interpolation of time intervals.
 """
 import argparse
+import time
+import urllib.error
 import datetime as dt
 import gzip
 import json
@@ -168,6 +170,65 @@ def choose_native_gfs(api, hours, now=None):
     raise RuntimeError('No fresh GFS cycle with complete early and final core inventory')
 
 
+def choose_ready_native_ifs(api, hours, previous=None, minimum=None, *, smoke=False,
+                            now=None, wait=time.sleep):
+    """Retry inventories only; decode GRIB ranges once a complete cycle is ready."""
+    clock = now or (lambda: dt.datetime.now(dt.timezone.utc))
+    floor = dt.datetime.fromisoformat(minimum) if minimum else None
+    prior = dt.datetime.fromisoformat(previous) if previous else None
+    for name,value in (('minimum',floor),('previous',prior)):
+        if value is not None and (value.utcoffset()!=dt.timedelta(0) or value>clock()):
+            raise ValueError(f'Invalid {name} native IFS cycle')
+    versioned = api['frame'].__globals__
+    load_index = versioned['index']
+    cache = {}
+
+    def index(run, hour):
+        key = (run,hour)
+        if key not in cache:
+            rows = load_index(run,hour)
+            fields = {spec[0] for _,spec in api['selected'](rows)}
+            required = api['CORE'] - ({'rainTotal'} if hour==0 else set())
+            if not required<=fields:
+                return None  # incomplete inventories must be read freshly on a retry
+            cache[key] = rows
+        return cache[key]
+
+    for delay in ((0,) if smoke else (0,60,120)):
+        if delay:
+            wait(delay)
+        current = clock()
+        base = current.replace(hour=current.hour//12*12,minute=0,second=0,microsecond=0)
+        if prior is not None and prior==base and (floor is None or prior>=floor) and current-prior<=dt.timedelta(hours=MAX_AGE_HOURS['ifs']):
+            return prior
+        for lag in (0,12,24,36,48):
+            run = base-dt.timedelta(hours=lag)
+            if current-run>dt.timedelta(hours=48 if smoke else MAX_AGE_HOURS['ifs']):
+                break
+            if floor is not None and run<floor:
+                break
+            if prior is not None and run<=prior:
+                continue  # never fetch or re-import an already published cycle
+            # Verify last then first, to fail fast on cycles still uploading.
+            ordered = list(dict.fromkeys((hours[-1],hours[0],*(hours[:2] if smoke else hours))))
+            for hour in ordered:
+                try:
+                    valid = index(run,hour) is not None
+                except urllib.error.HTTPError as error:
+                    if error.code!=404:
+                        raise
+                    valid = False
+                if not valid:
+                    print(f'IFS native inventory pending: {run.isoformat()} +{hour} h',flush=True)
+                    break
+            else:
+                versioned['index'] = index
+                return run
+    if prior is not None and (floor is None or prior>=floor) and clock()-prior<=dt.timedelta(hours=MAX_AGE_HOURS['ifs']):
+        return prior
+    raise RuntimeError('No fresh IFS native cycle with complete inventories after bounded checks')
+
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');args=p.parse_args()
     if args.max_steps is not None and (args.max_steps!=2 or args.minimum_run):p.error('only a two-step smoke test may limit source steps')
@@ -204,7 +265,11 @@ def main():
             if args.germany:hours=germany_hours(model)
             if step==.1:
                 ns['index']=lambda run,h:ecmwf_high_index(api,run,h)
-            run=api['choose_run'](model=='ifs-short',hours)
+            if model=='ifs':
+                run=choose_ready_native_ifs(api,hours,args.previous_run,args.minimum_run,
+                                            smoke=bool(args.max_steps))
+            else:
+                run=api['choose_run'](model=='ifs-short',hours)
             name=api['PRODUCTS'][product][3]
         if args.max_steps:hours=hours[:args.max_steps]
         if not publishable_cycle(run,args.previous_run,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
