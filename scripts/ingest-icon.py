@@ -88,10 +88,11 @@ def pressure_listing(model, stamp, variable, levels=None):
     return out
 
 
-def choose_run(model, hours, now=None, source=None):
+def choose_run(model, hours, now=None, source=None, *, eu_hourly=False):
     """Select the newest complete dated initialization; reject partial runs."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    cycle=3 if model=='icon-d2' else 6
+    # Intermediate EU cycles end at +51 h; only short hourly products opt in.
+    cycle=3 if model=='icon-d2' or (model=='icon-eu' and eu_hourly) else 6
     base=now.replace(hour=now.hour//cycle*cycle,minute=0,second=0,microsecond=0)
     by_hour={}
     for lag in range(0,49,cycle):
@@ -107,7 +108,8 @@ def choose_run(model, hours, now=None, source=None):
                 print(f"{model} {stamp}: directory unavailable: {exc}",flush=True)
                 by_hour[key]={}
         offers=by_hour[key]
-        if offers and all((stamp,h) in offers[v] for v in VARIABLES for h in hours if not (source is not None and v=='tot_prec' and h==0)):
+        required=range(49) if eu_hourly and model=='icon-eu' and candidate.hour%6 and max(hours,default=0)<=48 else hours
+        if offers and all((stamp,h) in offers[v] for v in VARIABLES for h in required if not (source is not None and v=='tot_prec' and h==0)):
             print(f'{model}: newest complete initialization {stamp}',flush=True)
             return stamp,offers
     raise RuntimeError(f"No complete recent {model} run available")
