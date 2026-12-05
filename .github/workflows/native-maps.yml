@@ -26,6 +26,11 @@ on:
     paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/check-native-snapshot-size.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
+    # Native IFS (0.1°) arrives about two hours after the compact 0.25° tier.
+    # Run 10/22 UTC after the long-cycle files normally arrive; 04/16 retry
+    # missed/late cycles. These slots REPLACE the two long jobs in the matrix
+    # above, not add to their daily import budget.
+    - cron: '17 4,10,16,22 * * *'
 permissions:
   contents: write
 concurrency:
@@ -45,10 +50,11 @@ jobs:
           sparse-checkout: .github/native-map-refresh.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Choose only the requested product for manual catch-up
+      - name: Select products for this trigger
         id: select
         env:
           EVENT: ${{ github.event_name }}
+          CRON: ${{ github.event.schedule }}
           PRODUCT: ${{ inputs.product }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
@@ -70,6 +76,14 @@ jobs:
                   raise SystemExit('Expired/invalid native catch-up request; no import started')
           else:
               product = os.environ['PRODUCT']
+          if event == 'schedule':
+              cron = os.environ.get('CRON', '')
+              if cron == '25 1,7,13,19 * * *':
+                  items = [item for item in items if item['model'] != 'ifs']
+              elif cron == '17 4,10,16,22 * * *':
+                  items = [item for item in items if item['model'] == 'ifs']
+              else:
+                  raise SystemExit('Unknown native import schedule; no import started')
           if event in ('workflow_dispatch', 'push'):
               items = [item for item in items if item['model'] + item['suffix'] == product]
               if len(items) != 1:
