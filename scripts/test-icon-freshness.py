@@ -53,4 +53,19 @@ for invalid in [manifest('2026-12-02T18:00:00', 49), manifest('2026-12-02T18:00:
         pass
     else:
         raise AssertionError('bad previous publication accepted')
-print('PASS: freshest complete hourly prefix, no gap filling, age limit and monotonic publication')
+eu_now = dt.datetime(2026, 12, 5, 13, 30, tzinfo=dt.timezone.utc)
+def eu_offers(model, cycle, variable, incomplete=False):
+    runs = {'09': ('2026120509', 51), '06': ('2026120506', 120)}
+    if model != 'icon-eu' or cycle not in runs:
+        return {}
+    stamp, last = runs[cycle]
+    return {(stamp,h): 'source-entry' for h in range(last + 1)
+            if not (incomplete and cycle == '09' and variable == 'v_10m' and h == 48)}
+
+eu_stamp, _, eu_hours = choose('icon-eu', eu_now, eu_offers)
+assert (eu_stamp, eu_hours) == ('2026120509', list(range(49)))
+incomplete_eu = lambda m,c,v: eu_offers(m,c,v,incomplete=True)
+assert choose('icon-eu', eu_now, incomplete_eu)[0] == '2026120506'
+assert api['choose_run']('icon-eu', range(49), now=eu_now, source=eu_offers)[0] == '2026120506'
+assert api['choose_run']('icon-eu', range(121), now=eu_now, source=eu_offers)[0] == '2026120506'
+print('PASS: freshest complete hourly prefix, genuine EU intermediate-cycle horizon, no gap filling, age limit and monotonic publication')

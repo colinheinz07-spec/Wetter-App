@@ -7,7 +7,7 @@ HOURLY_RUN_AGE = {"icon-d2": dt.timedelta(hours=6), "icon-eu": dt.timedelta(hour
 def select_hourly_run(api, model, now=None, source=None):
     """Use the newest complete 28-step prefix and extend only across real data."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    stamp, offers = api['choose_run'](model, range(28), now=now, source=source)
+    stamp, offers = api['choose_run'](model, range(28), now=now, source=source, eu_hourly=(model=='icon-eu'))
     run = dt.datetime.strptime(stamp, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc)
     if now - run > HOURLY_RUN_AGE[model]:
         raise RuntimeError(f"{model}: newest complete hourly initialization {run.isoformat()} is stale")
