@@ -69,3 +69,39 @@ assert choose('icon-eu', eu_now, incomplete_eu)[0] == '2026120506'
 assert api['choose_run']('icon-eu', range(49), now=eu_now, source=eu_offers)[0] == '2026120506'
 assert api['choose_run']('icon-eu', range(121), now=eu_now, source=eu_offers)[0] == '2026120506'
 print('PASS: freshest complete hourly prefix, genuine EU intermediate-cycle horizon, no gap filling, age limit and monotonic publication')
+
+
+# Published upstream and point manifests observed on 6 Dec, independent workflows.
+followup = lambda *args: freshness['pending_point_followup'](api, *args)
+require = freshness['require_point_followup']
+night = dt.datetime(2026, 12, 6, 20, 45, tzinfo=dt.timezone.utc)
+source = {'model': 'ICON-D2', 'run': '2026-12-06T18:00:00+00:00',
+          'generated': '2026-12-06T19:17:04.743724+00:00', 'maxHour': 48}
+previous = manifest('2026-12-06T12:00:00+00:00', 49)
+need = followup('icon-d2', source, previous, night)
+assert need == ('2026120618', 48)
+assert followup('icon-d2', source, manifest(source['run'], 49), night) is None
+assert followup('icon-d2', source, manifest(source['run'], 48), night) == need
+assert followup('icon-d2', source, manifest('2026-12-06T21:00:00+00:00', 28), night) is None
+assert followup('icon-d2', source, previous, night + dt.timedelta(hours=4)) is None
+require('icon-d2', need, '2026120618', list(range(49)))
+require('icon-d2', need, '2026120621', list(range(28)))
+for got_stamp, count in [('2026120615', 49), ('2026120618', 48)]:
+    try:
+        require('icon-d2', need, got_stamp, list(range(count)))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('older or shorter source accepted')
+for bad in [{**source, 'model':'ICON-EU'}, {**source, 'maxHour':26}, {**source, 'maxHour':49},
+            {**source, 'run':'2026-12-06T18:30:00+00:00'}, {**source, 'generated':'2026-12-06T21:00:00+00:00'}]:
+    try:
+        followup('icon-d2', bad, previous, night)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('bad upstream publication accepted')
+eu_source = {'model':'ICON-EU', 'run':'2026-12-06T15:00:00+00:00',
+             'generated':'2026-12-06T19:17:09.953423+00:00', 'maxHour':48}
+assert followup('icon-eu', eu_source, manifest('2026-12-06T09:00:00+00:00',49,'ICON-EU'), night) == ('2026120615',48)
+print('PASS: hourly surface follow-up targets authentic new manifests; dedup and source coverage verified')

@@ -68,12 +68,22 @@ def main():
     p.add_argument('--model',choices=API['MODELS'],required=True)
     p.add_argument('--output',required=True)
     p.add_argument('--previous-manifest',type=Path)
+    p.add_argument('--required-source-manifest',type=Path)
     p.add_argument('--max-steps',type=int,choices=range(2,50),metavar='2–49')
     args=p.parse_args()
-    if args.max_steps and args.previous_manifest:
-        p.error('--max-steps is test-only and cannot be used with --previous-manifest')
-    stamp,offers,hours=freshness['select_hourly_run'](API,args.model)
+    if args.max_steps and (args.previous_manifest or args.required_source_manifest):
+        p.error('--max-steps is test-only and cannot be used with a publication manifest')
     previous=json.loads(args.previous_manifest.read_text()) if args.previous_manifest else None
+    required=None
+    if args.required_source_manifest:
+        source=json.loads(args.required_source_manifest.read_text())
+        required=freshness['pending_point_followup'](API,args.model,source,previous)
+        if required is None:
+            print(f'{args.model}: no new eligible hourly surface product for point follow-up',flush=True)
+            return
+    stamp,offers,hours=freshness['select_hourly_run'](API,args.model)
+    if required:
+        freshness['require_point_followup'](args.model,required,stamp,hours)
     status=freshness['forecast_publication_decision'](API,args.model,previous,stamp,hours)
     print(f'{args.model}: {stamp} +{hours[-1]} publication={status}',flush=True)
     if status!='publish':return
