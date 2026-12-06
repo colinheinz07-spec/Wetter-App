@@ -3,16 +3,30 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '35 2,5,8,11,14,17,20,23 * * *'
+  workflow_run:
+    workflows: ['ICON hourly surface forecasts']
+    types: [completed]
+    branches: [main]
   push:
     branches: [main]
     paths: ['scripts/icon-v1.py','scripts/ingest-icon.py','scripts/icon-freshness.py','scripts/ingest-icon-points.py','scripts/native-point.py','scripts/archive-point-qa.py','.github/workflows/native-points.yml']
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: native-point-hourly
   cancel-in-progress: false
 jobs:
   import:
+    # Never consume checkout refs, artifacts or input from an untrusted upstream run.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_branch == 'main' &&
+        contains(fromJSON('["schedule","workflow_dispatch","push"]'), github.event.workflow_run.event)))
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -22,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           sparse-checkout: scripts
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -52,12 +67,20 @@ jobs:
           fi
           printf '%s\n' "$old" > "$RUNNER_TEMP/point-old"
       - name: Create original-grid point tiles
+        env:
+          MODEL: ${{ matrix.model }}
+          EVENT: ${{ github.event_name }}
         run: |
           args=()
           if [ -s "$RUNNER_TEMP/point-previous.json" ]; then
             args+=(--previous-manifest "$RUNNER_TEMP/point-previous.json")
           fi
-          python scripts/ingest-icon-points.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-points" "${args[@]}"
+          if [ "$EVENT" = "workflow_run" ]; then
+            expected="$RUNNER_TEMP/point-required-source.json"
+            git show "HEAD:data/$MODEL-hourly.meta.json" > "$expected"
+            args+=(--required-source-manifest "$expected")
+          fi
+          python scripts/ingest-icon-points.py --model "$MODEL" --output "$RUNNER_TEMP/native-points" "${args[@]}"
       - name: Extract bounded QA archive from existing forecast tiles
         run: |
           dir="$RUNNER_TEMP/native-points"
