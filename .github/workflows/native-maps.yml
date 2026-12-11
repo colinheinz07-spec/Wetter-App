@@ -33,9 +33,6 @@ on:
     - cron: '17 4,10,16,22 * * *'
 permissions:
   contents: write
-concurrency:
-  group: original-model-maps-${{ github.event_name == 'pull_request' && 'qa' || 'publish' }}
-  cancel-in-progress: false
 jobs:
   plan:
     permissions:
@@ -97,6 +94,11 @@ jobs:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    # Separate output branches must not keep each other waiting. A regular
+    # start and a catch-up for the same product still share one import lane.
+    concurrency:
+      group: original-model-maps-${{ github.event_name == 'pull_request' && 'qa' || 'publish' }}-${{ matrix.model }}${{ matrix.suffix }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
