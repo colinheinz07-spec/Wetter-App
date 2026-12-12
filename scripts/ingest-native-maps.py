@@ -10,6 +10,7 @@ import time
 import urllib.error
 import datetime as dt
 import gzip
+import http.client
 import json
 import re
 import runpy
@@ -128,13 +129,30 @@ class Maps:
         if self.points:self.points.finish()
         if self.extended_points:self.extended_points.finish()
 
+def ecmwf_native_mirror(url):
+    primary='https://data.ecmwf.int/forecasts/'
+    if not url.startswith(primary):
+        raise ValueError('Unexpected ECMWF native source')
+    return 'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'+url[len(primary):]
+
+
 def ecmwf_high_index(api,run,h):
     # ECMWF 0.1 degree open-data files are split into surface and pressure.
     base=api['file_base'](run,h).replace('/0p25/','/0p1/')
     rows=[]
     for suffix in ('sfc','pl'):
         url=base+'-'+suffix
-        rows.extend({**json.loads(line),'_base':url} for line in api['get'](url+'.index').splitlines() if line.strip())
+        try:
+            body=api['get'](url+'.index')
+        except urllib.error.HTTPError as error:
+            if error.code not in (408,500,502,503,504):
+                raise  # in particular: don't bypass rate limits or missing runs
+            url=ecmwf_native_mirror(url)
+            body=api['get'](url+'.index')
+        except (OSError,http.client.IncompleteRead):
+            url=ecmwf_native_mirror(url)
+            body=api['get'](url+'.index')
+        rows.extend({**json.loads(line),'_base':url} for line in body.splitlines() if line.strip())
     return rows
 
 def global_grid(step,bounds=(-25,42,34,71)):

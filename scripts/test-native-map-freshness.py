@@ -107,3 +107,32 @@ with TemporaryDirectory() as work:
     except ValueError:pass
     else:raise AssertionError('Non-ICON model accepted ICON provenance')
 print('PASS: explicit ICON map and point remap provenance without schema changes')
+
+# Exact same IFS cycle and resolution on official mirror; index offsets must
+# always point to the matching payload. Missing/rate-limited primary stays fail closed.
+from http.client import RemoteDisconnected
+native_index=a['ecmwf_high_index']
+primary='https://data.ecmwf.int/forecasts/'
+mirror='https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'
+def native_base(run,h):
+    return primary+f'{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{h}h-oper-fc'
+calls=[]
+def index_fetch(url):
+    calls.append(url)
+    if url.startswith(primary) and url.endswith('-sfc.index'):
+        raise RemoteDisconnected('connection dropped')
+    return b'{"_offset":42,"_length":10}'
+rows=native_index({'file_base':native_base,'get':index_fetch},cycle,360)
+assert len(calls)==3 and calls[1].startswith(mirror)
+assert rows[0]['_base']+'.index'==calls[1] and rows[1]['_base']+'.index'==calls[2]
+assert all('/0p1/oper/' in row['_base'] and '-360h-' in row['_base'] for row in rows)
+for status in (404,429):
+    calls=[]
+    def refused(url):
+        calls.append(url)
+        raise HTTPError(url,status,'refused',{},None)
+    try:native_index({'file_base':native_base,'get':refused},cycle,360)
+    except HTTPError as error:assert error.code==status
+    else:raise AssertionError('Refused source was treated as successful')
+    assert len(calls)==1
+print('PASS: native IFS index transport failover preserves original payload and respects missing/rate-limited data')
