@@ -136,3 +136,46 @@ for status in (404,429):
     else:raise AssertionError('Refused source was treated as successful')
     assert len(calls)==1
 print('PASS: native IFS index transport failover preserves original payload and respects missing/rate-limited data')
+
+# A short cycle can grow, but cannot overwrite the long branch or offer
+# incomplete inventory. Check the release gate against both source horizons.
+short=a['choose_ready_native_ifs_short']
+t=dt.datetime.fromisoformat('2026-12-12T15:15:00+00:00')
+short_run=t.replace(hour=6,minute=0)
+last_run=short_run-dt.timedelta(hours=12)
+def check_short(last,prior=None,previous_lead=None,*,germany=True,gap=None,partial=None,disconnect=None):
+    seen=[]
+    def index_func(run,h):
+        seen.append((run,h))
+        if h==disconnect:
+            raise RemoteDisconnected('unconfirmed inventory')
+        if run!=short_run or h>last or h==gap:
+            raise HTTPError('https://example.test/ifs.index',404,'Not Found',{},None)
+        fields=core-{'rainTotal'} if h==0 else core-{'wind'} if h==partial else core
+        return [(None,(key,)) for key in fields]
+    globals()['index']=index_func
+    answer=short(api,germany,prior,previous_lead,now=t)
+    assert all(r.hour in (6,18) and r.utcoffset()==dt.timedelta(0) for r,h in seen)
+    return answer,seen
+full,seen=check_short(144)
+assert full==(short_run,list(range(0,145,3)))
+assert len(seen)==49 and len(set(seen))==49
+assert check_short(90,last_run.isoformat(),90)[0]==(short_run,list(range(0,91,3)))
+assert check_short(144,short_run.isoformat(),90)[0][1][-1]==144
+assert check_short(144,short_run.isoformat(),144)==((short_run,None),[])
+assert check_short(90,short_run.isoformat(),144)==((short_run,None),[])
+assert check_short(120)[0][1]==list(range(0,121,3))
+assert check_short(144,gap=135)[0][1][-1]==132
+assert check_short(144,partial=135)[0][1][-1]==132
+assert check_short(144,short_run.isoformat(),138,gap=135)[0]==(short_run,None)
+try:check_short(144,gap=33)
+except RuntimeError:pass
+else:raise AssertionError('Noncontiguous lead coverage accepted')
+try:check_short(144,disconnect=135)
+except RemoteDisconnected:pass
+else:raise AssertionError('Unconfirmed upstream inventory accepted')
+assert check_short(144,germany=False)[0]==(short_run,list(range(0,91,6)))
+try:check_short(144,'2026-12-12T07:00:00+01:00')
+except ValueError:pass
+else:raise AssertionError('Non-UTC IFS date accepted')
+print('PASS: short-cycle UTC, exact complete coverage, independent main branch, no regression, monotonic same-cycle extension')

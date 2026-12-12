@@ -269,8 +269,85 @@ def choose_ready_native_ifs(api, hours, previous=None, minimum=None, *, smoke=Fa
     raise RuntimeError('No fresh IFS native cycle with complete inventories after bounded checks')
 
 
+def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=None,
+                                  minimum=None, *, smoke=False, now=None):
+    """Choose one complete 06/18 UTC inventory; never touch a long-run branch."""
+    current = now or dt.datetime.now(dt.timezone.utc)
+    floor = dt.datetime.fromisoformat(minimum) if minimum else None
+    prior = dt.datetime.fromisoformat(previous) if previous else None
+    for name,value in (('minimum',floor),('previous',prior)):
+        if value is not None and (value.utcoffset()!=dt.timedelta(0) or value>current):
+            raise ValueError(f'Invalid {name} native short IFS cycle')
+    versioned = api['frame'].__globals__
+    load_index = versioned['index']
+    cache = {}
+
+    def index(run,hour):
+        key = (run,hour)
+        if key not in cache:
+            rows = load_index(run,hour)
+            fields = {spec[0] for _,spec in api['selected'](rows)}
+            required = api['CORE'] - ({'rainTotal'} if hour==0 else set())
+            if not required<=fields:
+                return None
+            cache[key] = rows
+        return cache[key]
+
+    base = current.replace(hour=current.hour//6*6,minute=0,second=0,microsecond=0)
+    # Restrict the extension to the existing Germany crop. Global payload and
+    # location-tile cadence remain unchanged until measured separately.
+    terminal = 144 if germany else 90
+    min_lead = 90
+    prior_lead = previous_lead if previous_lead is not None else min_lead
+    step = 3 if germany else 6
+    for lag in (0,6,12,18,24,30,36,42,48):
+        run = base-dt.timedelta(hours=lag)
+        if current-run>dt.timedelta(hours=48 if smoke else MAX_AGE_HOURS['ifs-short']):
+            break
+        if floor is not None and run<floor or prior is not None and run<prior:
+            break
+        if run.hour not in (6,18):
+            continue
+        if run==prior and prior_lead>=terminal:
+            continue
+        hours = list(range(0,terminal+1,step))
+
+        def available(hour):
+            try:
+                valid = index(run,hour) is not None
+            except urllib.error.HTTPError as error:
+                if error.code!=404:
+                    raise  # do not publish on an unknown source/transport failure
+                valid = False
+            if not valid:
+                print(f'IFS short inventory pending: {run.isoformat()} +{hour} h',flush=True)
+            return valid
+
+        # Probe one sentinel to avoid polling many early indexes on a young
+        # run. Its successful inventory is cached, then used in the prefix.
+        if not available(min_lead):
+            continue
+        if smoke:
+            if (run!=prior or min_lead>prior_lead) and all(available(hour) for hour in hours[:2]):
+                versioned['index'] = index
+                return run,[hour for hour in hours if hour<=min_lead]
+            continue
+        complete = []
+        for hour in hours:
+            if not available(hour):
+                break
+            complete.append(hour)
+        if complete and complete[-1]>=min_lead and (
+                run!=prior or complete[-1]>prior_lead):
+            versioned['index'] = index
+            return run,complete
+    if prior is not None and (floor is None or prior>=floor) and current-prior<=dt.timedelta(hours=MAX_AGE_HOURS['ifs-short']):
+        return prior,None
+    raise RuntimeError('No fresh IFS short cycle with a complete supported inventory')
+
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');p.add_argument('--previous-lead',type=int);args=p.parse_args()
     if args.max_steps is not None and (args.max_steps!=2 or args.minimum_run):p.error('only a two-step smoke test may limit source steps')
     model=args.model
     if model.startswith('icon-'):
@@ -309,11 +386,19 @@ def main():
             if model=='ifs':
                 run=choose_ready_native_ifs(api,hours,args.previous_run,args.minimum_run,
                                             smoke=bool(args.max_steps))
+            elif model=='ifs-short':
+                run,hours=choose_ready_native_ifs_short(api,args.germany,args.previous_run,args.previous_lead,
+                                                       args.minimum_run,smoke=bool(args.max_steps))
+                if not hours:return
             else:
-                run=api['choose_run'](model=='ifs-short',hours)
+                run=api['choose_run'](False,hours)
             name=api['PRODUCTS'][product][3]
         if args.max_steps:hours=hours[:args.max_steps]
-        if not publishable_cycle(run,args.previous_run,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
+        prior=args.previous_run
+        # The short selector already verified same-cycle horizon growth, never
+        # accept equal-run shortcuts for the other model families or long IFS.
+        if model=='ifs-short' and prior and run==dt.datetime.fromisoformat(prior):prior=None
+        if not publishable_cycle(run,prior,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
         # Small hourly GFS location tiles supply real hourly rain even when
         # regional hourly packets are unavailable; no coarse time interpolation.
         hourly_points=gfs and args.germany
