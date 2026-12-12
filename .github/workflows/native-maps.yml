@@ -134,7 +134,9 @@ jobs:
             test "$(git -C "$dir" show -s --format=%s FETCH_HEAD)" = "Generated native map snapshot $MODEL"
             test "$(git -C "$dir" show -s --format=%ae FETCH_HEAD)" = "41898282+github-actions[bot]@users.noreply.github.com"
             test -z "$(git -C "$dir" cat-file -p FETCH_HEAD | sed -n '/^parent /p')"
-            git -C "$dir" show FETCH_HEAD:index.json | python -c 'import json,sys; m=json.load(sys.stdin); print(m["run"] if m.get("profileVersion")==3 and m.get("pointProfileHorizonHours")==36 else "")' > "$RUNNER_TEMP/native-previous-run"
+            git -C "$dir" show FETCH_HEAD:index.json | python -c 'import json,sys; m=json.load(sys.stdin); ok=m.get("profileVersion")==3 and m.get("pointProfileHorizonHours")==36; print(m["run"] if ok else ""); print(max(m["hours"]) if ok and m.get("hours") else "")' > "$RUNNER_TEMP/native-previous"
+            sed -n '1p' "$RUNNER_TEMP/native-previous" > "$RUNNER_TEMP/native-previous-run"
+            sed -n '2p' "$RUNNER_TEMP/native-previous" > "$RUNNER_TEMP/native-previous-lead"
           fi
           printf '%s\n' "$old" > "$RUNNER_TEMP/native-old"
       - name: Import source-resolution weather fields
@@ -144,6 +146,7 @@ jobs:
           args=()
           if [ '${{ matrix.suffix }}' = '-de' ]; then args+=(--germany); fi
           if [ -s "$RUNNER_TEMP/native-previous-run" ]; then previous=$(< "$RUNNER_TEMP/native-previous-run"); if [ -n "$previous" ]; then args+=(--previous-run "$previous"); fi; fi
+          if [ '${{ matrix.model }}' = 'ifs-short' ] && [ -s "$RUNNER_TEMP/native-previous-lead" ]; then previous_lead=$(< "$RUNNER_TEMP/native-previous-lead"); if [ -n "$previous_lead" ]; then args+=(--previous-lead "$previous_lead"); fi; fi
           if [ -n "$MINIMUM_RUN" ]; then args+=(--minimum-run "$MINIMUM_RUN"); fi
           if [ '${{ github.event_name }}' = 'pull_request' ]; then
             python scripts/ingest-native-maps.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-maps" --max-steps 2 "${args[@]}"

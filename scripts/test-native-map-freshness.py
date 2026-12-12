@@ -136,3 +136,34 @@ for status in (404,429):
     else:raise AssertionError('Refused source was treated as successful')
     assert len(calls)==1
 print('PASS: native IFS index transport failover preserves original payload and respects missing/rate-limited data')
+
+# A short cycle can grow, but cannot overwrite the long branch or offer
+# incomplete inventory. Check the release gate against both source horizons.
+short=a['choose_ready_native_ifs_short']
+t=dt.datetime.fromisoformat('2026-12-12T15:15:00+00:00')
+short_run=t.replace(hour=6,minute=0)
+last_run=short_run-dt.timedelta(hours=12)
+def check_short(last,prior=None,previous_lead=None,*,germany=True,gap=None):
+    seen=[]
+    def index_func(run,h):
+        seen.append((run,h))
+        if run!=short_run or h>last or h==gap:
+            raise HTTPError('https://example.test/ifs.index',404,'Not Found',{},None)
+        return [(None,(key,)) for key in (core-{'rainTotal'} if h==0 else core)]
+    globals()['index']=index_func
+    answer=short(api,germany,prior,previous_lead,now=t)
+    assert all(r.hour in (6,18) and r.utcoffset()==dt.timedelta(0) for r,h in seen)
+    return answer,seen
+full,seen=check_short(144)
+assert full==(short_run,list(range(0,145,3)))
+assert len(seen)==49 and len(set(seen))==49
+assert check_short(90,last_run.isoformat(),90)[0]==(short_run,list(range(0,91,3)))
+assert check_short(144,short_run.isoformat(),90)[0][1][-1]==144
+assert check_short(144,short_run.isoformat(),144)==((short_run,None),[])
+assert check_short(90,short_run.isoformat(),144)==((short_run,None),[])
+assert check_short(144,gap=135)[0][1][-1]==90
+assert check_short(144,germany=False)[0]==(short_run,list(range(0,91,6)))
+try:check_short(144,'2026-12-12T07:00:00+01:00')
+except ValueError:pass
+else:raise AssertionError('Non-UTC IFS date accepted')
+print('PASS: short-cycle UTC, exact complete coverage, independent main branch, no regression, monotonic same-cycle extension')
