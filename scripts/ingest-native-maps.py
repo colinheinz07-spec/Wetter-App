@@ -296,7 +296,9 @@ def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=Non
     base = current.replace(hour=current.hour//6*6,minute=0,second=0,microsecond=0)
     # Restrict the extension to the existing Germany crop. Global payload and
     # location-tile cadence remain unchanged until measured separately.
-    horizons = (144,90) if germany else (90,)
+    terminal = 144 if germany else 90
+    min_lead = 90
+    prior_lead = previous_lead if previous_lead is not None else min_lead
     step = 3 if germany else 6
     for lag in (0,6,12,18,24,30,36,42,48):
         run = base-dt.timedelta(hours=lag)
@@ -306,24 +308,39 @@ def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=Non
             break
         if run.hour not in (6,18):
             continue
-        for lead in horizons:
-            if run==prior and lead<=(previous_lead if previous_lead is not None else 90):
-                continue
-            hours = list(range(0,lead+1,step))
-            ordered = list(dict.fromkeys((lead,*(hours[:2] if smoke else hours))))
-            for hour in ordered:
-                try:
-                    valid = index(run,hour) is not None
-                except urllib.error.HTTPError as error:
-                    if error.code!=404:
-                        raise
-                    valid = False
-                if not valid:
-                    print(f'IFS short inventory pending: {run.isoformat()} +{hour} h',flush=True)
-                    break
-            else:
+        if run==prior and prior_lead>=terminal:
+            continue
+        hours = list(range(0,terminal+1,step))
+
+        def available(hour):
+            try:
+                valid = index(run,hour) is not None
+            except urllib.error.HTTPError as error:
+                if error.code!=404:
+                    raise  # do not publish on an unknown source/transport failure
+                valid = False
+            if not valid:
+                print(f'IFS short inventory pending: {run.isoformat()} +{hour} h',flush=True)
+            return valid
+
+        # Probe one sentinel to avoid polling many early indexes on a young
+        # run. Its successful inventory is cached, then used in the prefix.
+        if not available(min_lead):
+            continue
+        if smoke:
+            if (run!=prior or min_lead>prior_lead) and all(available(hour) for hour in hours[:2]):
                 versioned['index'] = index
-                return run,hours
+                return run,[hour for hour in hours if hour<=min_lead]
+            continue
+        complete = []
+        for hour in hours:
+            if not available(hour):
+                break
+            complete.append(hour)
+        if complete and complete[-1]>=min_lead and (
+                run!=prior or complete[-1]>prior_lead):
+            versioned['index'] = index
+            return run,complete
     if prior is not None and (floor is None or prior>=floor) and current-prior<=dt.timedelta(hours=MAX_AGE_HOURS['ifs-short']):
         return prior,None
     raise RuntimeError('No fresh IFS short cycle with a complete supported inventory')
