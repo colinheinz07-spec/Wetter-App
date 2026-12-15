@@ -129,29 +129,35 @@ class Maps:
         if self.points:self.points.finish()
         if self.extended_points:self.extended_points.finish()
 
-def ecmwf_native_mirror(url):
+def ecmwf_native_index_source(get, url):
     primary='https://data.ecmwf.int/forecasts/'
     if not url.startswith(primary):
         raise ValueError('Unexpected ECMWF native source')
-    return 'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'+url[len(primary):]
+    suffix=url[len(primary):]
+    mirrors=('https://storage.googleapis.com/ecmwf-open-data/',
+             'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/')
+    transient=(408,500,502,503,504)
+    for position, base in enumerate((url, *(host+suffix for host in mirrors))):
+        try:
+            return base, get(base+'.index')
+        except urllib.error.HTTPError as error:
+            # Do not bypass an explicit limit or auth failure. A missing primary
+            # run remains missing; replication lag on a mirror can try the next.
+            if position==len(mirrors) or error.code not in (
+                transient+((404,) if position else ())
+            ):
+                raise
+        except (OSError,http.client.IncompleteRead):
+            if position==len(mirrors):
+                raise
 
 
 def ecmwf_high_index(api,run,h):
-    # ECMWF 0.1 degree open-data files are split into surface and pressure.
+    # Keep offsets paired with the exact source whose index supplied them.
     base=api['file_base'](run,h).replace('/0p25/','/0p1/')
     rows=[]
     for suffix in ('sfc','pl'):
-        url=base+'-'+suffix
-        try:
-            body=api['get'](url+'.index')
-        except urllib.error.HTTPError as error:
-            if error.code not in (408,500,502,503,504):
-                raise  # in particular: don't bypass rate limits or missing runs
-            url=ecmwf_native_mirror(url)
-            body=api['get'](url+'.index')
-        except (OSError,http.client.IncompleteRead):
-            url=ecmwf_native_mirror(url)
-            body=api['get'](url+'.index')
+        url,body=ecmwf_native_index_source(api['get'],base+'-'+suffix)
         rows.extend({**json.loads(line),'_base':url} for line in body.splitlines() if line.strip())
     return rows
 
