@@ -113,7 +113,8 @@ print('PASS: explicit ICON map and point remap provenance without schema changes
 from http.client import RemoteDisconnected
 native_index=a['ecmwf_high_index']
 primary='https://data.ecmwf.int/forecasts/'
-mirror='https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'
+mirror='https://storage.googleapis.com/ecmwf-open-data/'
+secondary='https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'
 def native_base(run,h):
     return primary+f'{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{h}h-oper-fc'
 calls=[]
@@ -126,7 +127,15 @@ rows=native_index({'file_base':native_base,'get':index_fetch},cycle,360)
 assert len(calls)==3 and calls[1].startswith(mirror)
 assert rows[0]['_base']+'.index'==calls[1] and rows[1]['_base']+'.index'==calls[2]
 assert all('/0p1/oper/' in row['_base'] and '-360h-' in row['_base'] for row in rows)
-for status in (404,429):
+calls=[]
+def index_fetch_lag(url):
+    calls.append(url)
+    if url.startswith(primary):raise HTTPError(url,503,'unavailable',{},None)
+    if url.startswith(mirror):raise HTTPError(url,404,'replication lag',{},None)
+    return b'{"_offset":42,"_length":10}'
+rows=native_index({'file_base':native_base,'get':index_fetch_lag},cycle,360)
+assert len(calls)==6 and all(row['_base'].startswith(secondary) for row in rows)
+for status in (401,403,404,429):
     calls=[]
     def refused(url):
         calls.append(url)
