@@ -23,7 +23,7 @@ on:
     branches: [main]
     paths: ['.github/native-map-refresh.json']
   pull_request:
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/check-native-snapshot-size.py', '.github/native-map-refresh.json']
+    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
     # Native IFS (0.1°) arrives about two hours after the compact 0.25° tier.
@@ -31,6 +31,9 @@ on:
     # missed/late cycles. These slots REPLACE the two long jobs in the matrix
     # above, not add to their daily import budget.
     - cron: '17 4,10,16,22 * * *'
+    # Regional GFS needs the complete +384 h NOAA cycle. Give it its own
+    # later four daily opportunities without increasing the import budget.
+    - cron: '47 5,11,17,23 * * *'
 permissions:
   contents: write
 jobs:
@@ -76,9 +79,11 @@ jobs:
           if event == 'schedule':
               cron = os.environ.get('CRON', '')
               if cron == '25 1,7,13,19 * * *':
-                  items = [item for item in items if item['model'] != 'ifs']
+                  items = [item for item in items if item['model'] != 'ifs' and (item['model'],item['suffix']) != ('gfs','-de')]
               elif cron == '17 4,10,16,22 * * *':
                   items = [item for item in items if item['model'] == 'ifs']
+              elif cron == '47 5,11,17,23 * * *':
+                  items = [item for item in items if (item['model'],item['suffix']) == ('gfs','-de')]
               else:
                   raise SystemExit('Unknown native import schedule; no import started')
           if event in ('workflow_dispatch', 'push'):
@@ -106,12 +111,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            .github/workflows
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install 'eccodes>=2.42' numpy 'scipy>=1.13'
+      - name: Verify native schedule and product isolation
+        if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
+        run: python scripts/test-native-gfs-schedule.py
       - name: Verify GFS extension preserves exact source values
         if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
         run: python scripts/test-gfs-de-extended-points.py
