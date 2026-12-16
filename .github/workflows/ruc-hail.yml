@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   hail:
+    if: github.event_name != 'schedule' || vars.MODEL_HOURLY_CENTRAL != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:

@@ -20,6 +20,7 @@ jobs:
     # Never consume checkout refs, artifacts or input from an untrusted upstream run.
     if: >-
       github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.MODEL_HOURLY_CENTRAL != 'true') &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&

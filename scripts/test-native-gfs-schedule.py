@@ -7,9 +7,9 @@ from unittest.mock import patch
 src=Path('.github/workflows/native-maps.yml').read_text()
 raw=src.split('python - <<\'PY\' >> "$GITHUB_OUTPUT"',1)[1].split('          PY',1)[0].strip('\n')
 program='\n'.join(line[10:] for line in raw.splitlines())
-def jobs(event,cron='',product=''):
+def jobs(event,cron='',product='',products=''):
     out=StringIO()
-    with patch.dict('os.environ',{'EVENT':event,'CRON':cron,'PRODUCT':product}),redirect_stdout(out):
+    with patch.dict('os.environ',{'EVENT':event,'CRON':cron,'PRODUCT':product,'PRODUCTS':products}),redirect_stdout(out):
         exec(program,{})
     return {(r['model'],r['suffix']) for r in json.loads(out.getvalue().split('=',1)[1])['include']}
 all_products=jobs('pull_request')
@@ -25,3 +25,12 @@ assert len(mixed|ifs|gfs_de)==len(mixed)+len(ifs)+len(gfs_de)==len(all_products)
 assert mixed|ifs|gfs_de==all_products
 assert '${{ matrix.model }}${{ matrix.suffix }}' in src and 'cancel-in-progress: false' in src
 print('PASS: unchanged products and aggregate daily lane budget; dedicated regional GFS schedule, isolated from global and IFS; existing per-product lock preserved')
+
+assert jobs('workflow_dispatch',product='gfs-de',products='["gfs-de","ifs-de","icon-d2-de"]')=={('gfs','-de'),('ifs','-de'),('icon-d2','-de')}
+for bad in ['[]','["gfs-de","gfs-de"]','["gfs-de","fake"]','["ifs-de","gfs-de"]']:
+    try:
+        jobs('workflow_dispatch',product='gfs-de',products=bad)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError('Invalid native batch accepted: '+bad)
