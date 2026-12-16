@@ -1,0 +1,39 @@
+name: WetterNah central hourly forecast control
+on:
+  workflow_dispatch:
+    inputs:
+      slot_utc:
+        description: 'Full UTC hour from the model Worker'
+        required: true
+        type: string
+  pull_request:
+    paths: ['scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+permissions:
+  contents: read
+concurrency:
+  group: model-hourly-${{ github.event_name }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/test-model-hourly.mjs
+      - run: python scripts/test-native-gfs-schedule.py
+  coordinate:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: node scripts/model-hourly.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}

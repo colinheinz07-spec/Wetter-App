@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       product:
-        description: 'Refresh exactly one native map/point snapshot (not the whole matrix)'
+        description: 'Refresh one native map/point snapshot; used also as the first target of a validated batch'
         type: choice
         required: true
         options:
@@ -19,6 +19,10 @@ on:
           - ifs-de
           - ifs-short-de
           - gfs-de
+      products:
+        description: 'Optional validated JSON list of due products from central control'
+        required: false
+        type: string
   push:
     branches: [main]
     paths: ['.github/native-map-refresh.json']
@@ -38,6 +42,7 @@ permissions:
   contents: write
 jobs:
   plan:
+    if: github.event_name != 'schedule' || vars.MODEL_HOURLY_CENTRAL != 'true'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -56,6 +61,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           CRON: ${{ github.event.schedule }}
           PRODUCT: ${{ inputs.product }}
+          PRODUCTS: ${{ inputs.products }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import datetime as dt
@@ -87,8 +93,13 @@ jobs:
               else:
                   raise SystemExit('Unknown native import schedule; no import started')
           if event in ('workflow_dispatch', 'push'):
-              items = [item for item in items if item['model'] + item['suffix'] == product]
-              if len(items) != 1:
+              requested = [product]
+              if event == 'workflow_dispatch' and os.environ.get('PRODUCTS'):
+                  requested = json.loads(os.environ['PRODUCTS'])
+                  if not isinstance(requested, list) or not requested or len(requested) > 12 or not all(isinstance(p, str) for p in requested) or len(set(requested)) != len(requested) or requested[0] != product:
+                      raise SystemExit('Invalid native product batch; no import started')
+              items = [item for item in items if item['model'] + item['suffix'] in requested]
+              if len(items) != len(requested):
                   raise SystemExit('Unknown native product; no import started')
               if minimum:
                   items[0]['minimum'] = minimum

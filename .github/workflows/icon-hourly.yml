@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.MODEL_HOURLY_CENTRAL != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
