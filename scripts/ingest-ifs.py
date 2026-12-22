@@ -86,10 +86,17 @@ def selected(rows):
 
 def choose_run(short=False,hours=HOURS):
     now = dt.datetime.now(dt.timezone.utc)
+    if short and PRODUCT == 'ifs':
+        limits = runpy.run_path(str(Path(__file__).with_name('compact-publication-guard.py')))['PRODUCTS']
+        max_age = dt.timedelta(hours=limits['ifs-short'][2])
+    else:
+        max_age = None
     base = now.replace(hour=now.hour//6*6,minute=0,second=0,microsecond=0)
     for i in range(6):
         run = base-dt.timedelta(hours=6*i)
         if PRODUCT=='ifs' and (run.hour in (6,18))!=short:continue
+        if max_age is not None and now - run > max_age:
+            break
         try:
             rows = index(run,hours[-1]); keys={spec[0] for _,spec in selected(rows)}
             if CORE <= keys:
