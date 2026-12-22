@@ -38,7 +38,10 @@ export function checkManifest(product,d,slot,now){
   return {state:'invalid',expected:new Date(expected(product,slot)).toISOString()};
  const hours=d.hours,lead=product.compact?d.maxHour:Array.isArray(hours)&&hours.length&&hours[0]===0&&hours.every((h,i)=>Number.isInteger(h)&&(!i||h>hours[i-1]))?hours.at(-1):null;
  const target=expected(product,slot);
- return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString()};
+ // The compact and native IFS-main producers both refuse cycles older than 19h.
+ // Do not wait for the nominal 10h publication lag when that ceiling is already crossed.
+ const expiredMainIFS=model==='ifs'&&now-run>19*HOUR;
+ return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target||expiredMainIFS?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString()};
 }
 function nativeLaneSnapshot(runs,jobLists){
  const blocked=new Set();
