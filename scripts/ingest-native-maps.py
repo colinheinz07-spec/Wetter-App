@@ -216,6 +216,9 @@ def choose_native_gfs(api, hours, now=None):
     raise RuntimeError('No fresh GFS cycle with complete early and final core inventory')
 
 
+class IFSCyclePending(RuntimeError):
+    """The required new cycle inventory is not yet available."""
+
 def choose_ready_native_ifs(api, hours, previous=None, minimum=None, *, smoke=False,
                             now=None, wait=time.sleep):
     """Retry inventories only; decode GRIB ranges once a complete cycle is ready."""
@@ -272,7 +275,7 @@ def choose_ready_native_ifs(api, hours, previous=None, minimum=None, *, smoke=Fa
                 return run
     if prior is not None and (floor is None or prior>=floor) and clock()-prior<=dt.timedelta(hours=MAX_AGE_HOURS['ifs']):
         return prior
-    raise RuntimeError('No fresh IFS native cycle with complete inventories after bounded checks')
+    raise IFSCyclePending('No fresh IFS native cycle with complete inventories after bounded checks')
 
 
 def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=None,
@@ -353,7 +356,8 @@ def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=Non
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');p.add_argument('--previous-lead',type=int);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');p.add_argument('--previous-lead',type=int);p.add_argument('--ifs-fallback',action='store_true');args=p.parse_args()
+    if args.ifs_fallback and args.model!='ifs':p.error('--ifs-fallback requires --model ifs')
     if args.max_steps is not None and (args.max_steps!=2 or args.minimum_run):p.error('only a two-step smoke test may limit source steps')
     model=args.model
     if model.startswith('icon-'):
@@ -376,7 +380,7 @@ def main():
         gfs=model=='gfs'
         api=(runpy.run_path(str(HERE/'ingest-gfs.py')) if gfs else
              runpy.run_path(str(HERE/'ecmwf-transport.py'))['load_ingester']())
-        step=.1 if model in ('ifs','ifs-short') else .25
+        step=.1 if model in ('ifs','ifs-short') and not args.ifs_fallback else .25
         x,y,grid=global_grid(step,GERMANY if args.germany else (-25,42,34,71))
         ns=api['frame'].__globals__
         ns.update(X=x,Y=y,GRID=grid,NATIVE_STEP=step)
@@ -409,12 +413,20 @@ def main():
         # regional hourly packets are unavailable; no coarse time interpolation.
         hourly_points=gfs and args.germany
         writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None,extended_points=hourly_points and not args.max_steps)
+        if args.ifs_fallback:
+            provenance=dict(sourceProduct='ifs-fallback-de' if args.germany else 'ifs-fallback',sourceResolutionDegrees=.25)
+            writer.meta.update(provenance)
+            if writer.points:writer.points.meta.update(provenance)
         previous={}
         for h in hours:
             frame=api['frame'](run,h,previous) if gfs else api['frame'](run,h)[1]
             writer.add(grid,h,frame,api['SCALES'])
     writer.finish()
-if __name__=='__main__':main()
+if __name__=='__main__':
+    try:main()
+    except IFSCyclePending as error:
+        print(str(error),flush=True)
+        raise SystemExit(75) from error
 
 
 

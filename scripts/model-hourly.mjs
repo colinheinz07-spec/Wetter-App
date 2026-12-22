@@ -69,7 +69,45 @@ function nativeLaneSnapshot(runs,jobLists){
 }
 export function activeNativeProducts(runs,jobLists){return nativeLaneSnapshot(runs,jobLists).blocked;}
 const runHistoryOK=runs=>Array.isArray(runs)&&runs.every(r=>active.has(r.status)||r.status==='completed');
-export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{}}){
+// Source readiness is a hint, not a publication or change to the model clock.
+export async function probeIFSMain({run,lead,resolution,read}){
+ if(![240,360].includes(lead)||![.1,.25].includes(resolution)||!Number.isInteger(run)||run%(12*HOUR)!==0)throw Error('invalid IFS probe');
+ const stamp=new Date(run).toISOString().replace(/[-:T]/g,'').slice(0,10),day=stamp.slice(0,8),hh=stamp.slice(8,10);
+ const base='https://data.ecmwf.int/forecasts/'+day+'/'+hh+'z/ifs/'+(resolution===.1?'0p1':'0p25')+'/oper/'+stamp+'0000-';
+ const checks=[lead,0].flatMap(h=>(resolution===.1?['-sfc','-pl']:['']).map(s=>({h,s,url:base+h+'h-oper-fc'+s+'.index'})));
+ for(const {h,s,url} of checks){
+  let r;try{r=await read(url)}catch{return 'unknown'}
+  if(r.status===404)return 'pending';if(!r.ok)return 'unknown';
+  let rows;try{rows=(await r.text()).trim().split(/\r?\n/).map(x=>JSON.parse(x));}catch{return 'unknown'}
+  if(!rows.length||rows.some(x=>!Number.isInteger(x._offset)||x._offset<0||!Number.isInteger(x._length)||x._length<=0))return 'unknown';
+  if(s==='-pl'){if(!rows.some(x=>x.levtype==='pl'))return 'pending';}
+  else{const surface=new Set(rows.filter(x=>x.levtype==='sfc').map(x=>x.param));const required=['2t','2d','msl','tcc','10u','10v',...(h===0?[]:['tp'])];if(!required.every(k=>surface.has(k)))return 'pending';}
+ }
+ return 'ready';
+}
+export async function planIFSNativeReadiness({id,rows,products,now,probe,read}){
+ const required=products.filter(p=>p.id===id),due=required.some(p=>rows.get(p.path)?.state!=='current');
+ const cycle=Math.floor(now/(12*HOUR))*12*HOUR;
+ if(required.every(p=>Date.parse(rows.get(p.path)?.run)===cycle))return {due,reason:due?'manifest_due':'already_current'};
+ const regional=id==='ifs-de',lead=regional?360:240;
+ const check=async resolution=>{try{return await probe({run:cycle,lead,resolution})}catch{return 'unknown'}};
+ const nativeResult=await check(.1);
+ if(nativeResult==='ready')return {due:true,reason:'native_ready'};
+ if(nativeResult!=='pending')return {due,reason:'native_unknown'};
+ const coarseResult=await check(.25);
+ if(coarseResult==='pending')return {due:false,reason:'source_pending'};
+ if(coarseResult!=='ready')return {due,reason:'fallback_unknown'};
+ const branch='ifs-fallback'+(regional?'-de':''),paths=regional?['index.json']:['index.json','point-index.json'];
+ const hours=regional?[...Array.from({length:49},(_,i)=>i*3),...Array.from({length:36},(_,i)=>150+i*6)]:Array.from({length:41},(_,i)=>i*6);
+ let generated=null;
+ for(const path of paths){
+  let response,m;try{response=await read('generated-native-'+branch+'/'+path);if(response.status===404)return {due:true,reason:'fallback_ready'};if(!response.ok)return {due,reason:'fallback_manifest_unknown'};m=await response.json();}catch{return {due,reason:'fallback_manifest_unknown'}}
+  const built=Date.parse(m?.generated),valid=m?.schema===(path==='index.json'?2:3)&&m.model==='IFS'&&m.sourceProduct===branch&&m.sourceResolutionDegrees===.25&&Math.abs(m.grid?.step-.25)<1e-8&&Date.parse(m.run)===cycle&&Number.isFinite(built)&&built>=cycle&&built<=now+300000&&Array.isArray(m.hours)&&m.hours.length===hours.length&&m.hours.every((h,i)=>h===hours[i])&&(generated===null||generated===m.generated);
+  if(!valid)return {due:true,reason:'fallback_ready'};generated=m.generated;
+ }
+ return {due:false,reason:'fallback_already_published'};
+}
+export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null}){
  if(!Number.isFinite(slot)||slot%HOUR||now<slot||now-slot>=HOUR)throw Error('expired or invalid hourly slot');
  const rows=new Map(),products=[...groups.flatMap(g=>g.products),...nativeGroups];
  // One product's transient failure must never abort the remaining checks.
@@ -93,8 +131,15 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
    await dispatch(g.workflow,{});add(g.workflow,null,'dispatched');decisions.set(g.workflow,'dispatched');
   }catch{add(g.workflow,null,'failed');decisions.set(g.workflow,'failed');}
  }
- const stale=nativeIds.filter(id=>nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'));
- for(const id of nativeIds.filter(id=>!stale.includes(id)))add('native-maps.yml',id,'already_current');
+ const stale=[];
+ for(const id of nativeIds){
+  const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current');
+  if(probe&&(id==='ifs'||id==='ifs-de')){
+   const plan=await planIFSNativeReadiness({id,rows,products:nativeGroups,now,probe,read:path=>read(path,slot)});
+   log({kind:'ifs-source-readiness',product:id,...plan});
+   if(plan.due)stale.push(id);else add('native-maps.yml',id,['source_pending','fallback_already_published'].includes(plan.reason)?plan.reason:'already_current');
+  }else if(due)stale.push(id);else add('native-maps.yml',id,'already_current');
+ }
  if(stale.length){
   try{
    let blocked=null;
@@ -135,7 +180,10 @@ async function main(){
   const r=await fetch('https://api.github.com/repos/'+repo+'/actions/'+path,{...opt,signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json'}});
   if(!r.ok)throw Error('GitHub API '+r.status);return r.status===204?null:r.json();
  };
+ const indexReads=new Map();
+ const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
  const result=await coordinate({slot,now:Date.now(),
+  probe:opts=>probeIFSMain({...opts,read:readIndex}),
   read:(path,t)=>fetch('https://raw.githubusercontent.com/'+repo+'/'+path+'?hourly='+t,{cache:'no-store',signal:AbortSignal.timeout(10000)}),
   history:async workflow=>(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),
