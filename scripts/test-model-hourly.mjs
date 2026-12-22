@@ -27,3 +27,28 @@ await assert.rejects(coordinate({...opts,now:slot+3600000}),/expired/);
 const p=products.find(p=>p.id==='ifs-de');
 assert.equal(checkManifest(p,{...entry(p),run:'2026-12-15T00:00:00Z'},slot,slot+1000).state,'behind');
 console.log('PASS every configured publication checked each hour; fresh skips, missing recovery, targeted batch, independent active lane, expired slot');
+
+// A scheduled import appears first as queued, then with only its planning
+// job, then with IFS-DE queued behind an existing IFS-DE import. The
+// unrelated AIFS job can be dispatched once the matrix is visible.
+missing=new Set(['generated-native-ifs-de/index.json','generated-native-aifs/index.json']);
+let polls=0,pauses=[];
+dispatched=[];logs=[];
+const overlap={...opts,history:async name=>name==='native-maps.yml'?
+  (++polls===1?[{id:2,status:'queued',event:'schedule'}]:[{id:1,status:'in_progress',event:'workflow_dispatch'},{id:2,status:'in_progress',event:'schedule'}]):[],
+ jobs:async id=>{const plan={name:'plan',status:'completed',conclusion:'success'};
+  const lane={name:'import (ifs, -de)',status:id===1?'in_progress':'queued'};
+  const list=id===2&&polls===2?[plan]:[plan,lane];
+  return {total_count:list.length,jobs:list};},
+ pause:async n=>pauses.push(n)};
+result=await coordinate(overlap);
+assert.deepEqual(pauses,[1,2]);
+assert.deepEqual(logs.filter(x=>x.kind==='model-lane-read').map(x=>x.reason),['run_not_started','matrix_not_visible']);
+assert.equal(result.result.find(x=>x.target==='ifs-de').state,'running');
+assert.deepEqual(dispatched,[{workflow:'native-maps.yml',inputs:{product:'aifs',products:'["aifs"]'}}]);
+dispatched=[];pauses=[];
+result=await coordinate({...overlap,history:async name=>name==='native-maps.yml'?[{id:3,status:'in_progress',event:'schedule'}]:[],jobs:async()=>{throw Error('timeout')}});
+assert.deepEqual(pauses,[1,2]);
+assert.equal(result.result.find(x=>x.target==='ifs-de').state,'unknown_active_lanes');
+assert.deepEqual(dispatched,[]);
+console.log('PASS bounded read recovery with scheduled overlap, no duplicate imports, safe stop on failed reads');

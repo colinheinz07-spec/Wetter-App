@@ -40,27 +40,33 @@ export function checkManifest(product,d,slot,now){
  const target=expected(product,slot);
  return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString()};
 }
-export function activeNativeProducts(runs,jobLists){
+function nativeLaneSnapshot(runs,jobLists){
  const blocked=new Set();
  for(const r of runs.filter(x=>active.has(x.status)&&x.event!=='pull_request')){
-  if(r.status!=='in_progress'||!Number.isSafeInteger(r.id))return null;
+  const unknown=reason=>({blocked:null,reason,runId:Number.isSafeInteger(r.id)?r.id:null,event:r.event,runStatus:r.status});
+  if(!Number.isSafeInteger(r.id))return unknown('invalid_run_id');
+  if(r.status!=='in_progress')return unknown('run_not_started');
   const list=jobLists.get(r.id);
-  if(!list||list.total_count!==list.jobs?.length)return null;
+  if(!list)return unknown('missing_job_list');
+  if(!Array.isArray(list.jobs)||list.total_count!==list.jobs.length)return unknown('incomplete_job_list');
   const plans=list.jobs.filter(j=>j.name==='plan');
-  if(plans.length!==1||plans[0].conclusion!=='success'||plans[0].status!=='completed')return null;
+  if(plans.length!==1||plans[0].conclusion!=='success'||plans[0].status!=='completed')return unknown('plan_not_confirmed');
   const lanes=list.jobs.filter(j=>j.name!=='plan');
-  if(!lanes.length)return null;
+  if(!lanes.length)return unknown('matrix_not_visible');
   for(const j of lanes){
    const match=/^import \(([^,()]+)(?:,\s*(-de))?\)$/.exec(j.name);
    const id=match&&match[1]+(match[2]||'');
-   if(!nativeIds.includes(id)||!(active.has(j.status)||j.status==='completed'))return null;
+   if(!nativeIds.includes(id))return unknown('unexpected_matrix_job');
+   if(!(active.has(j.status)||j.status==='completed'))return unknown('unexpected_job_status');
    if(active.has(j.status))blocked.add(id);
   }
+
  }
- return blocked;
+ return {blocked};
 }
+export function activeNativeProducts(runs,jobLists){return nativeLaneSnapshot(runs,jobLists).blocked;}
 const runHistoryOK=runs=>Array.isArray(runs)&&runs.every(r=>active.has(r.status)||r.status==='completed');
-export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}}){
+export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{}}){
  if(!Number.isFinite(slot)||slot%HOUR||now<slot||now-slot>=HOUR)throw Error('expired or invalid hourly slot');
  const rows=new Map(),products=[...groups.flatMap(g=>g.products),...nativeGroups];
  // One product's transient failure must never abort the remaining checks.
@@ -88,11 +94,23 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
  for(const id of nativeIds.filter(id=>!stale.includes(id)))add('native-maps.yml',id,'already_current');
  if(stale.length){
   try{
-   const runs=await history('native-maps.yml');
-   if(!runHistoryOK(runs))throw Error('unknown history');
-   const pending=runs.filter(r=>active.has(r.status)&&r.event!=='pull_request');
-   const jobLists=new Map(await Promise.all(pending.filter(r=>r.status==='in_progress'&&Number.isSafeInteger(r.id)).map(async r=>[r.id,await jobs(r.id)])));
-   const blocked=activeNativeProducts(runs,jobLists);
+   let blocked=null;
+   // These retries only read GitHub. Never retry an ambiguous dispatch POST.
+   for(let attempt=1;attempt<=3;attempt++){
+    let snap;
+    try{
+     const runs=await history('native-maps.yml');
+     if(!runHistoryOK(runs))snap={reason:'unknown_history'};
+     else{
+      const pending=runs.filter(r=>active.has(r.status)&&r.event!=='pull_request');
+      const jobLists=new Map(await Promise.all(pending.filter(r=>r.status==='in_progress'&&Number.isSafeInteger(r.id)).map(async r=>[r.id,await jobs(r.id).catch(()=>null)])));
+      snap=nativeLaneSnapshot(runs,jobLists);
+     }
+    }catch{snap={reason:'history_unavailable'};}
+    if(snap.blocked){blocked=snap.blocked;break;}
+    log({kind:'model-lane-read',attempt,reason:snap.reason,runId:snap.runId??null,event:snap.event??null,runStatus:snap.runStatus??null});
+    if(attempt<3)await pause(attempt);
+   }
    if(!blocked){for(const id of stale)add('native-maps.yml',id,'unknown_active_lanes');}
    else{
     // One targeted matrix dispatch for every due and currently free lane.
@@ -119,6 +137,7 @@ async function main(){
   history:async workflow=>(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),
   dispatch:(workflow,inputs)=>api('workflows/'+workflow+'/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs})}),
+  pause:attempt=>new Promise(resolve=>setTimeout(resolve,3000*attempt)),
   log:x=>console.log(JSON.stringify(x))
  });
  // Dispatch is not evidence of publication. No all-clear while one manifest
