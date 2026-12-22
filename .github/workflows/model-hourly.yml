@@ -7,7 +7,7 @@ on:
         required: true
         type: string
   pull_request:
-    paths: ['scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node scripts/test-model-hourly.mjs
+      - run: node scripts/test-ifs-fallback-coordinator.mjs
       - run: python scripts/test-native-gfs-schedule.py
   coordinate:
     needs: verify

@@ -1,0 +1,54 @@
+"""Exercise exact main and selector using synthetic inventories; no network or publication."""
+import argparse,ast,datetime as dt,sys,urllib.error,runpy,tempfile
+from pathlib import Path
+from types import SimpleNamespace
+p=Path(__file__).with_name('ingest-native-maps.py');tree=ast.parse(p.read_text());selected={'IFSCyclePending','choose_ready_native_ifs','main'}
+module=ast.Module(body=[n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in selected],type_ignores=[])
+now=dt.datetime(2026,12,22,18,tzinfo=dt.timezone.utc);cycle=now.replace(hour=12);old=cycle-dt.timedelta(hours=12)
+class Clock(dt.datetime):
+ @classmethod
+ def now(cls,tz=None):return now
+clock=SimpleNamespace(datetime=Clock,timezone=dt.timezone,timedelta=dt.timedelta)
+class Writer:
+ def __init__(self,path,model,run,hours,points,**kwargs):
+  self.meta={'model':model,'run':run,'hours':hours};self.points=SimpleNamespace(meta={}) if points else None;self.steps=[];writes.append(self)
+ def add(self,g,h,data,scales):self.steps.append(h);self.meta['grid']=g
+ def finish(self):pass
+
+def run_case(regional,fallback,mode='ready'):
+ global writes
+ writes=[];reads=[]
+ core={'temp2','wind'}
+ def index(run,h):
+  reads.append(('combined',run,h))
+  if mode=='missing':raise urllib.error.HTTPError('url',404,'',None,None)
+  if mode=='transport':raise urllib.error.HTTPError('url',503,'',None,None)
+  if mode=='incomplete':return ['temp2']
+  return list(core)
+ def high(api,run,h):
+  reads.append(('split',run,h));
+  if mode=='missing':raise urllib.error.HTTPError('url',404,'',None,None)
+  if mode=='transport':raise urllib.error.HTTPError('url',503,'',None,None)
+  return ['temp2'] if mode=='incomplete' else list(core)
+ space={'index':index};exec('def frame(run,h):\n return None,index(run,h)',space)
+ api=dict(frame=space['frame'],selected=lambda r:[(None,(k,)) for k in r],CORE=core,SCALES={},PRODUCTS={'ifs':('','','','IFS')})
+ env=dict(argparse=argparse,runpy=SimpleNamespace(run_path=lambda *a:{'load_ingester':lambda:api}),HERE=Path('.'),PRODUCTS=('ifs',),GERMANY=(3.8,16.7,46.3,55.8),dt=clock,urllib=urllib,time=SimpleNamespace(sleep=lambda _:None),MAX_AGE_HOURS={'ifs':19},global_grid=lambda step,b:([],[],{'step':step}),germany_hours=lambda m:list(range(0,145,3))+list(range(150,361,6)),Maps=Writer,ecmwf_high_index=high,publishable_cycle=lambda *a,**kw:True)
+ exec(compile(module,str(p),'exec'),env)
+ sys.argv=[str(p),'--model','ifs','--output','not-written','--minimum-run',cycle.isoformat()]+(['--germany'] if regional else [])+(['--ifs-fallback'] if fallback else [])
+ try:env['main']()
+ except Exception as e:return (type(e).__name__,reads,writes)
+ return ('success',reads,writes)
+for regional in (False,True):
+ for fallback in (False,True):
+  state,reads,writes=run_case(regional,fallback);assert state=='success',(state,reads)
+  w=writes[0];expected=list(range(0,145,3))+list(range(150,361,6)) if regional else list(range(0,241,6))
+  assert w.steps==expected and w.meta['grid']['step']==(.25 if fallback else .1)
+  assert set(r[0] for r in reads)==({'combined'} if fallback else {'split'})
+  if fallback:
+   assert w.meta['sourceProduct']=='ifs-fallback'+('-de' if regional else '') and w.meta['sourceResolutionDegrees']==.25
+   if not regional:assert w.points.meta['sourceProduct']=='ifs-fallback' and w.points.meta['sourceResolutionDegrees']==.25
+  else:assert 'sourceProduct' not in w.meta
+for mode in ('missing','incomplete'):
+ assert run_case(True,True,mode)[0]=='IFSCyclePending'
+assert run_case(True,False,'transport')[0]=='HTTPError'
+print('PASS native 0.1 split vs 0.25 combined, full lead ranges, explicit provenance, incomplete/404 distinct from transport errors')
