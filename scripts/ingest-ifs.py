@@ -86,9 +86,9 @@ def selected(rows):
 
 def choose_run(short=False,hours=HOURS):
     now = dt.datetime.now(dt.timezone.utc)
-    if short and PRODUCT == 'ifs':
+    if PRODUCT == 'ifs':
         limits = runpy.run_path(str(Path(__file__).with_name('compact-publication-guard.py')))['PRODUCTS']
-        max_age = dt.timedelta(hours=limits['ifs-short'][2])
+        max_age = dt.timedelta(hours=limits['ifs-short' if short else 'ifs'][2])
     else:
         max_age = None
     base = now.replace(hour=now.hour//6*6,minute=0,second=0,microsecond=0)

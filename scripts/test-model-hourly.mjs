@@ -52,3 +52,25 @@ assert.deepEqual(pauses,[1,2]);
 assert.equal(result.result.find(x=>x.target==='ifs-de').state,'unknown_active_lanes');
 assert.deepEqual(dispatched,[]);
 console.log('PASS bounded read recovery with scheduled overlap, no duplicate imports, safe stop on failed reads');
+
+
+// IFS-main producer ceiling is 19h, reached before the nominal 10h lag.
+// Both compact and native products must become due immediately without
+// moving the expected schedule or relaxing any freshness thresholds.
+const oldIFSRun=Date.parse('2026-12-22T00:00:00Z'), nineteen=oldIFSRun+19*3600000;
+const mainIFS=products.filter(p=>p.id==='ifs'||p.id==='ifs-de');
+assert.equal(mainIFS.length,4);
+for(const p of mainIFS){
+ const old={...entry(p),run:new Date(oldIFSRun).toISOString(),generated:new Date(oldIFSRun+60000).toISOString()};
+ assert.equal(expected(p,nineteen),oldIFSRun);
+ assert.equal(checkManifest(p,old,nineteen,nineteen).state,'current');
+ assert.equal(checkManifest(p,old,nineteen,nineteen+1).state,'behind');
+ const next={...old,run:'2026-12-22T12:00:00Z',generated:'2026-12-22T18:00:00Z'};
+ assert.equal(checkManifest(p,next,nineteen,nineteen+1).state,'current');
+}
+const shortIFS=products.filter(p=>p.id==='ifs-short'||p.id==='ifs-short-de');
+for(const p of shortIFS){
+ const previous={...entry(p),run:'2026-12-22T06:00:00Z',generated:'2026-12-22T07:00:00Z'};
+ assert.equal(checkManifest(p,previous,nineteen,nineteen+1).state,'current');
+}
+console.log('PASS IFS main 19h ceiling triggers independent recovery without schedule change');
