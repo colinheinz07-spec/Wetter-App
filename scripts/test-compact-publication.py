@@ -81,3 +81,41 @@ for error in [HTTPError('url',404,'missing',None,None),Reply(206,'bytes 21-28/20
     else:raise AssertionError('Invalid response accepted')
     assert len(requests)==1 and delays==[]
 print('PASS: new/current/stale/regressing horizons, real Git current-main baseline, ECMWF retry and strict ranges')
+
+
+# Exercise the exact compact selection function without network or GRIB dependencies.
+import ast
+from datetime import timedelta
+from types import SimpleNamespace
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz):
+        return fixed.astimezone(tz)
+def choose(stamp, product, short, available, guard_limits=g['PRODUCTS']):
+    global fixed
+    fixed=datetime.fromisoformat(stamp)
+    probes=[]
+    def index(run, hour):
+        probes.append(run.hour)
+        if run.hour not in available:
+            raise HTTPError('url',404,'missing',None,None)
+        return ['core']
+    source=ast.parse((ROOT/'ingest-ifs.py').read_text())
+    fn=next(node for node in source.body if isinstance(node,ast.FunctionDef) and node.name=='choose_run')
+    namespace=dict(dt=SimpleNamespace(datetime=Clock,timezone=timezone,timedelta=timedelta),
+                   Path=Path,__file__=str(ROOT/'ingest-ifs.py'),
+                   runpy=SimpleNamespace(run_path=lambda _: {'PRODUCTS':guard_limits}),
+                   HOURS=[0,240],PRODUCT=product,index=index,
+                   selected=lambda rows: [(None,(key,)) for key in rows],CORE={'core'})
+    exec(compile(ast.Module(body=[fn],type_ignores=[]),'ingest-ifs.py','exec'),namespace)
+    try: run=namespace['choose_run'](short)
+    except RuntimeError: run=None
+    return (None if run is None else run.hour),probes
+
+assert choose('2026-12-22T19:03:56+00:00','ifs',False,{0})==(None,[12])
+assert choose('2026-12-22T18:59:00+00:00','ifs',False,{0})==(0,[12,0])
+assert choose('2026-12-22T19:03:56+00:00','ifs',False,{12})==(12,[12])
+assert choose('2026-12-22T19:00:00+00:00','ifs',False,{0})==(0,[12,0])
+assert choose('2026-12-22T23:04:00+00:00','ifs',True,{6})==(None,[18])
+assert choose('2026-12-22T19:03:56+00:00','aifs',False,{0})==(0,[18,12,6,0])
+print('PASS: IFS compact main/short cycle selection shares existing publication age ceilings')
