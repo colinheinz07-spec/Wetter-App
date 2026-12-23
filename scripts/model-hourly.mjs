@@ -41,7 +41,11 @@ export function checkManifest(product,d,slot,now){
  // The compact and native IFS-main producers both refuse cycles older than 19h.
  // Do not wait for the nominal 10h publication lag when that ceiling is already crossed.
  const expiredMainIFS=model==='ifs'&&now-run>19*HOUR;
- return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target||expiredMainIFS?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString()};
+ const shortNative=model==='ifs-short'&&!product.compact;
+ const expiredShortNative=shortNative&&now-run>16*HOUR;
+ const stride=product.id.endsWith('-de')?3:6,terminal=product.id.endsWith('-de')?144:90;
+ const shortLead=shortNative&&d.grid?.step===.1&&run%(12*HOUR)===6*HOUR&&Array.isArray(hours)&&hours.length&&hours.every((h,i)=>h===i*stride)&&lead>=90&&lead<=terminal?lead:null;
+ return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target||expiredMainIFS||expiredShortNative||(shortNative&&shortLead===null)?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString(),...(shortNative?{lead:shortLead}:{})};
 }
 function nativeLaneSnapshot(runs,jobLists){
  const blocked=new Set();
@@ -70,8 +74,11 @@ function nativeLaneSnapshot(runs,jobLists){
 export function activeNativeProducts(runs,jobLists){return nativeLaneSnapshot(runs,jobLists).blocked;}
 const runHistoryOK=runs=>Array.isArray(runs)&&runs.every(r=>active.has(r.status)||r.status==='completed');
 // Source readiness is a hint, not a publication or change to the model clock.
-export async function probeIFSMain({run,lead,resolution,read}){
- if(![240,360].includes(lead)||![.1,.25].includes(resolution)||!Number.isInteger(run)||run%(12*HOUR)!==0)throw Error('invalid IFS probe');
+export async function probeIFSMain(args){return probeIFSInventory({...args,short:false});}
+export async function probeIFSShort(args){return probeIFSInventory({...args,short:true});}
+async function probeIFSInventory({run,lead,resolution,read,short}){
+ const validLead=short?Number.isInteger(lead)&&lead>=90&&lead<=144&&lead%3===0:[240,360].includes(lead);
+ if(!validLead||![.1,.25].includes(resolution)||!Number.isInteger(run)||run%(12*HOUR)!==(short?6*HOUR:0))throw Error('invalid IFS probe');
  const stamp=new Date(run).toISOString().replace(/[-:T]/g,'').slice(0,10),day=stamp.slice(0,8),hh=stamp.slice(8,10);
  const base='https://data.ecmwf.int/forecasts/'+day+'/'+hh+'z/ifs/'+(resolution===.1?'0p1':'0p25')+'/oper/'+stamp+'0000-';
  const checks=[lead,0].flatMap(h=>(resolution===.1?['-sfc','-pl']:['']).map(s=>({h,s,url:base+h+'h-oper-fc'+s+'.index'})));
@@ -81,7 +88,7 @@ export async function probeIFSMain({run,lead,resolution,read}){
   let rows;try{rows=(await r.text()).trim().split(/\r?\n/).map(x=>JSON.parse(x));}catch{return 'unknown'}
   if(!rows.length||rows.some(x=>!Number.isInteger(x._offset)||x._offset<0||!Number.isInteger(x._length)||x._length<=0))return 'unknown';
   if(s==='-pl'){if(!rows.some(x=>x.levtype==='pl'))return 'pending';}
-  else{const surface=new Set(rows.filter(x=>x.levtype==='sfc').map(x=>x.param));const required=['2t','2d','msl','tcc','10u','10v',...(h===0?[]:['tp'])];if(!required.every(k=>surface.has(k)))return 'pending';}
+  else{const surface=new Set(rows.filter(x=>x.levtype==='sfc').map(x=>x.param));const required=['2t','2d','msl','tcc','10u','10v',...(h===0?[]:['tp'])];if(!required.every(k=>surface.has(k))||(short&&resolution===.25&&!rows.some(x=>x.levtype==='pl')))return 'pending';}
  }
  return 'ready';
 }
@@ -107,7 +114,34 @@ export async function planIFSNativeReadiness({id,rows,products,now,probe,read}){
  }
  return {due:false,reason:'fallback_already_published'};
 }
-export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null}){
+// Check the latest short cycle even before its nominal publication lag. A
+// healthy native prefix is authoritative per lead; independently probe only
+// the next missing lead, and never vote a second IFS family.
+export async function planIFSShortReadiness({id,rows,products,now,probe,read}){
+ const required=products.filter(p=>p.id===id),due=required.some(p=>rows.get(p.path)?.state!=='current');
+ const cycle=Math.floor((now-6*HOUR)/(12*HOUR))*12*HOUR+6*HOUR;
+ const regional=id==='ifs-short-de',stride=regional?3:6,terminal=regional?144:90;
+ const current=required.map(p=>rows.get(p.path));const nativeLead=current.every(r=>Date.parse(r?.run)===cycle&&Number.isInteger(r?.lead)&&r.lead>=90&&r.lead<=terminal)?Math.min(...current.map(r=>r.lead)):0;
+ if(nativeLead===terminal)return {due:false,reason:'already_current'};
+ const check=async(resolution,lead)=>{try{return await probe({run:cycle,lead,resolution})}catch{return 'unknown'}};
+ const nativeResult=await check(.1,nativeLead?nativeLead+stride:90);
+ if(nativeResult==='ready')return {due:true,reason:'native_ready'};
+ if(nativeResult!=='pending')return {due,reason:'native_unknown'};
+ const branch='ifs-short-fallback'+(regional?'-de':''),paths=regional?['index.json']:['index.json','point-index.json'];
+ let coarseLead=0,generated=null;
+ for(const path of paths){
+  let r,m;try{r=await read('generated-native-'+branch+'/'+path);if(r.status===404){coarseLead=0;break;}if(!r.ok)return {due,reason:'fallback_manifest_unknown'};m=await r.json();}catch{return {due,reason:'fallback_manifest_unknown'}}
+  const h=m?.hours,built=Date.parse(m?.generated),valid=m?.schema===(path==='index.json'?2:3)&&m.model==='IFS'&&m.sourceProduct===branch&&m.sourceResolutionDegrees===.25&&Math.abs(m.grid?.step-.25)<1e-8&&Date.parse(m.run)===cycle&&Number.isFinite(built)&&built>=cycle&&built<=now+300000&&Array.isArray(h)&&h.length&&h.every((v,i)=>v===i*stride)&&h.at(-1)>=90&&h.at(-1)<=terminal&&(generated===null||generated===m.generated&&coarseLead===h.at(-1));
+  if(!valid){coarseLead=0;break;}coarseLead=h.at(-1);generated=m.generated;
+ }
+ const best=Math.max(nativeLead,coarseLead);
+ if(best===terminal)return {due:false,reason:'fallback_already_published'};
+ const coarseResult=await check(.25,best?best+stride:90);
+ if(coarseResult==='ready')return {due:true,reason:'fallback_ready'};
+ if(coarseResult==='pending')return {due:false,reason:'source_pending'};
+ return {due,reason:'fallback_unknown'};
+}
+export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null}){
  if(!Number.isFinite(slot)||slot%HOUR||now<slot||now-slot>=HOUR)throw Error('expired or invalid hourly slot');
  const rows=new Map(),products=[...groups.flatMap(g=>g.products),...nativeGroups];
  // One product's transient failure must never abort the remaining checks.
@@ -132,11 +166,17 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
   }catch{add(g.workflow,null,'failed');decisions.set(g.workflow,'failed');}
  }
  const stale=[];
+ // At most four concurrent IFS lane plans, sharing cached source reads in
+ // main(). Keep their worst-case network waits independent of one another.
+ // Actual dispatch order and existing per-product active-job checks stay unchanged.
+ const plans=new Map(await Promise.all(nativeIds.filter(id=>probe&&(id==='ifs'||id==='ifs-de')||probeShort&&(id==='ifs-short'||id==='ifs-short-de')).map(async id=>{
+  const short=id.startsWith('ifs-short'),fn=short?planIFSShortReadiness:planIFSNativeReadiness;
+  return [id,await fn({id,rows,products:nativeGroups,now,probe:short?probeShort:probe,read:path=>read(path,slot)})];
+ })));
  for(const id of nativeIds){
-  const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current');
-  if(probe&&(id==='ifs'||id==='ifs-de')){
-   const plan=await planIFSNativeReadiness({id,rows,products:nativeGroups,now,probe,read:path=>read(path,slot)});
-   log({kind:'ifs-source-readiness',product:id,...plan});
+  const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'),plan=plans.get(id);
+  if(plan){
+   log({kind:id.startsWith('ifs-short')?'ifs-short-source-readiness':'ifs-source-readiness',product:id,...plan});
    if(plan.due)stale.push(id);else add('native-maps.yml',id,['source_pending','fallback_already_published'].includes(plan.reason)?plan.reason:'already_current');
   }else if(due)stale.push(id);else add('native-maps.yml',id,'already_current');
  }
@@ -183,7 +223,7 @@ async function main(){
  const indexReads=new Map();
  const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
  const result=await coordinate({slot,now:Date.now(),
-  probe:opts=>probeIFSMain({...opts,read:readIndex}),
+  probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
   read:(path,t)=>fetch('https://raw.githubusercontent.com/'+repo+'/'+path+'?hourly='+t,{cache:'no-store',signal:AbortSignal.timeout(10000)}),
   history:async workflow=>(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),

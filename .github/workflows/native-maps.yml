@@ -143,16 +143,16 @@ jobs:
           python scripts/test-ifs-fallback-producer.py
           python scripts/test-ifs-fallback-workflow.py
       - name: Decode original IFS 0.25 degree smoke data (no publication)
-        if: github.event_name == 'pull_request' && matrix.model == 'ifs'
+        if: github.event_name == 'pull_request' && (matrix.model == 'ifs' || matrix.model == 'ifs-short')
         run: |
           args=()
           if [ '${{ matrix.suffix }}' = '-de' ]; then args+=(--germany); fi
-          python scripts/ingest-native-maps.py --model ifs --ifs-fallback --max-steps 2 --output "$RUNNER_TEMP/ifs-fallback-smoke" "${args[@]}"
-          python - "$RUNNER_TEMP/ifs-fallback-smoke" '${{ matrix.suffix }}' <<'PYTEST'
+          python scripts/ingest-native-maps.py --model '${{ matrix.model }}' --ifs-fallback --max-steps 2 --output "$RUNNER_TEMP/ifs-fallback-smoke" "${args[@]}"
+          python - "$RUNNER_TEMP/ifs-fallback-smoke" '${{ matrix.suffix }}' '${{ matrix.model }}' <<'PYTEST'
           import json, pathlib, sys
-          root=pathlib.Path(sys.argv[1]);suffix=sys.argv[2]
+          root=pathlib.Path(sys.argv[1]);suffix=sys.argv[2];product=sys.argv[3]
           m=json.loads((root/'index.json').read_text())
-          assert m['sourceProduct']=='ifs-fallback'+suffix and m['sourceResolutionDegrees']==m['grid']['step']==.25
+          assert m['sourceProduct']==product+'-fallback'+suffix and m['sourceResolutionDegrees']==m['grid']['step']==.25
           assert m['hours']==([0,3] if suffix=='-de' else [0,6])
           assert list(root.glob('*.json.gz')), 'Missing decoded grid payloads'
           if not suffix:
@@ -178,27 +178,29 @@ jobs:
             test "$(git -C "$dir" show -s --format=%s FETCH_HEAD)" = "Generated native map snapshot $MODEL"
             test "$(git -C "$dir" show -s --format=%ae FETCH_HEAD)" = "41898282+github-actions[bot]@users.noreply.github.com"
             test -z "$(git -C "$dir" cat-file -p FETCH_HEAD | sed -n '/^parent /p')"
-            if [ "$MODEL" = 'ifs' ] || [ "$MODEL" = 'ifs-de' ]; then
+            if [[ "$MODEL" = ifs || "$MODEL" = ifs-de || "$MODEL" = ifs-short || "$MODEL" = ifs-short-de ]]; then
               python - "$dir" "$MODEL" <<'PY' > "$RUNNER_TEMP/native-previous"
           import datetime as dt,json,subprocess,sys
           root,model=sys.argv[1:];now=dt.datetime.now(dt.timezone.utc)
-          hours=list(range(0,145,3))+list(range(150,361,6)) if model=='ifs-de' else list(range(0,241,6))
+          short=model.startswith('ifs-short');regional=model.endswith('-de')
+          hours=list(range(0,145,3)) if short and regional else list(range(0,91,6)) if short else list(range(0,145,3))+list(range(150,361,6)) if regional else list(range(0,241,6))
           def read(name):return json.loads(subprocess.check_output(['git','-C',root,'show','FETCH_HEAD:'+name],stderr=subprocess.DEVNULL))
           def validate(m,schema):
               t=dt.datetime.fromisoformat(m['run']);g=dt.datetime.fromisoformat(m['generated'])
               assert m['schema']==schema and m['model']=='IFS' and abs(m['grid']['step']-.1)<1e-8
-              assert t.utcoffset()==dt.timedelta(0) and t.hour in (0,12) and t.minute==t.second==t.microsecond==0 and t<=g<=now+dt.timedelta(minutes=5) and t<=now
-              assert m['hours']==hours and all(set(('temp2','dew','wind','slp','cloud','rainTotal'))<=set(m['frames'][str(h)]) for h in hours)
-              return t.isoformat()
+              assert t.utcoffset()==dt.timedelta(0) and t.hour in ((6,18) if short else (0,12)) and t.minute==t.second==t.microsecond==0 and t<=g<=now+dt.timedelta(minutes=5) and t<=now
+              covered=m['hours'];assert covered and covered==hours[:len(covered)] and (covered[-1]>=90 if short else covered==hours)
+              assert all(set(('temp2','dew','wind','slp','cloud','rainTotal'))<=set(m['frames'][str(h)]) for h in covered)
+              return t.isoformat(),covered[-1]
           floor=prior=''
           try:
-              m=read('index.json');floor=validate(m,2)
-              if model=='ifs':
-                  point=read('point-index.json');assert validate(point,3)==floor and point['generated']==m['generated']
+              m=read('index.json');floor,lead=validate(m,2)
+              if not regional:
+                  point=read('point-index.json');assert validate(point,3)==(floor,lead) and point['generated']==m['generated']
               assert m.get('profileVersion')==3 and m.get('pointProfileHorizonHours')==36
               prior=floor
           except Exception as error:print('IFS prior not complete: '+type(error).__name__,file=sys.stderr)
-          print(prior);print(hours[-1] if prior else '');print(floor)
+          print(prior);print(lead if prior else '');print(floor)
           PY
               sed -n '3p' "$RUNNER_TEMP/native-previous" > "$RUNNER_TEMP/native-minimum-run"
             else
@@ -217,7 +219,7 @@ jobs:
           if [ -s "$RUNNER_TEMP/native-previous-run" ]; then previous=$(< "$RUNNER_TEMP/native-previous-run"); if [ -n "$previous" ]; then args+=(--previous-run "$previous"); fi; fi
           if [ '${{ matrix.model }}' = 'ifs-short' ] && [ -s "$RUNNER_TEMP/native-previous-lead" ]; then previous_lead=$(< "$RUNNER_TEMP/native-previous-lead"); if [ -n "$previous_lead" ]; then args+=(--previous-lead "$previous_lead"); fi; fi
           minimum="$MINIMUM_RUN"
-          if [ '${{ matrix.model }}' = 'ifs' ] && [ -s "$RUNNER_TEMP/native-minimum-run" ]; then
+          if [[ '${{ matrix.model }}' = ifs || '${{ matrix.model }}' = ifs-short ]] && [ -s "$RUNNER_TEMP/native-minimum-run" ]; then
             floor=$(< "$RUNNER_TEMP/native-minimum-run")
             if [ -n "$floor" ]; then minimum=$(python - "$minimum" "$floor" <<'PY'
           import datetime as dt,sys
@@ -231,7 +233,7 @@ jobs:
           else
             status=0
             python scripts/ingest-native-maps.py --model '${{ matrix.model }}' --output "$RUNNER_TEMP/native-maps" "${args[@]}" || status=$?
-            if [ "$status" = 75 ] && [ '${{ matrix.model }}' = 'ifs' ]; then
+            if [ "$status" = 75 ] && [[ '${{ matrix.model }}' = ifs || '${{ matrix.model }}' = ifs-short ]]; then
               echo '0.1 degree IFS inventory pending; checking separate fallback'
             elif [ "$status" != 0 ]; then exit "$status"; fi
           fi
@@ -255,26 +257,33 @@ jobs:
           git -C "$dir" commit -m "Generated native map snapshot $MODEL"
           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
       - name: Publish separate IFS 0.25 degree fallback if preferred cycle still pending
-        if: github.event_name != 'pull_request' && matrix.model == 'ifs'
+        if: github.event_name != 'pull_request' && (matrix.model == 'ifs' || matrix.model == 'ifs-short')
         env:
           GH_TOKEN: ${{ github.token }}
           SUFFIX: ${{ matrix.suffix }}
+          PRODUCT: ${{ matrix.model }}
           MINIMUM_RUN: ${{ matrix.minimum }}
         run: |
           primary="$RUNNER_TEMP/native-maps"
-          target=$(python -c 'import datetime as d; n=d.datetime.now(d.timezone.utc); print(n.replace(hour=n.hour//12*12,minute=0,second=0,microsecond=0).isoformat())')
-          previous=''
+          target=$(python -c 'import datetime as d,sys; offset=d.timedelta(hours=6 if sys.argv[1]=="ifs-short" else 0); n=d.datetime.now(d.timezone.utc)-offset; print((n.replace(hour=n.hour//12*12,minute=0,second=0,microsecond=0)+offset).isoformat())' "$PRODUCT")
+          previous=''; previous_lead=0; terminal=240
+          if [ "$SUFFIX" = '-de' ]; then terminal=360; fi
+          if [ "$PRODUCT" = 'ifs-short' ]; then terminal=90; if [ "$SUFFIX" = '-de' ]; then terminal=144; fi; fi
           if [ -s "$RUNNER_TEMP/native-previous-run" ]; then previous=$(< "$RUNNER_TEMP/native-previous-run"); fi
-          if [ -s "$primary/index.json" ]; then previous=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"])' "$primary/index.json"); fi
-          # A current-cycle native snapshot is the preferred product.  Never import its fallback as another vote.
-          [ "$previous" != "$target" ] || exit 0
+          if [ -s "$RUNNER_TEMP/native-previous-lead" ]; then previous_lead=$(< "$RUNNER_TEMP/native-previous-lead"); fi
+          if [ -s "$primary/index.json" ]; then
+            readarray -t native < <(python -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["run"]); print(m["hours"][-1])' "$primary/index.json")
+            previous="${native[0]}"; previous_lead="${native[1]}"
+          fi
+          # Never re-import an already complete preferred snapshot; a regional short partial may still need remaining leads.
+          if [ "$previous" = "$target" ] && [ "${previous_lead:-0}" -ge "$terminal" ]; then exit 0; fi
           if [ -n "$MINIMUM_RUN" ]; then
             python - "$MINIMUM_RUN" "$target" <<'PY'
           import datetime as dt, sys
           floor,target=map(dt.datetime.fromisoformat,sys.argv[1:]);assert floor<=target
           PY
           fi
-          model="ifs-fallback$SUFFIX"
+          model="$PRODUCT-fallback$SUFFIX"
           ref="refs/heads/generated-native-$model"
           dir="$RUNNER_TEMP/native-fallback"
           mkdir -p "$dir"
@@ -285,40 +294,49 @@ jobs:
             python - "$dir" "$model" "$1" <<'PY'
           import datetime as dt,json,pathlib,subprocess,sys
           root,model,stage=sys.argv[1:]
-          hours=list(range(0,145,3))+list(range(150,361,6)) if model.endswith('-de') else list(range(0,241,6))
+          short=model.startswith('ifs-short-');regional=model.endswith('-de')
+          hours=list(range(0,145,3)) if short and regional else list(range(0,91,6)) if short else list(range(0,145,3))+list(range(150,361,6)) if regional else list(range(0,241,6))
           def read(name):
               if stage=='old':return json.loads(subprocess.check_output(['git','-C',root,'show','FETCH_HEAD:'+name]))
               return json.loads(pathlib.Path(root,name).read_text())
           m=read('index.json')
           assert m['schema']==2 and m['model']=='IFS' and m['sourceProduct']==model
-          assert m['sourceResolutionDegrees']==.25 and m['grid']['step']==.25 and m['hours']==hours
+          assert m['sourceResolutionDegrees']==.25 and m['grid']['step']==.25
+          covered=m['hours'];assert covered and covered==hours[:len(covered)] and (covered[-1]>=90 if short else covered==hours)
+          if short:assert all(set(('temp2','dew','wind','slp','cloud','rainTotal'))<=set(m['frames'][str(h)]) for h in covered)
           run=dt.datetime.fromisoformat(m['run']);generated=dt.datetime.fromisoformat(m['generated']);now=dt.datetime.now(dt.timezone.utc)
-          assert run.utcoffset()==dt.timedelta(0) and run.hour in (0,12) and run.minute==run.second==run.microsecond==0
+          assert run.utcoffset()==dt.timedelta(0) and run.hour in ((6,18) if short else (0,12)) and run.minute==run.second==run.microsecond==0
           assert run<=generated<=now+dt.timedelta(minutes=5) and run<=now
-          if stage=='new':assert now-run<=dt.timedelta(hours=19)
-          if model=='ifs-fallback':
+          if stage=='new':assert now-run<=dt.timedelta(hours=16 if short else 19)
+          if not regional:
               p=read('point-index.json')
               assert p['schema']==3 and p['run']==m['run'] and p['generated']==m['generated']
-              assert p['model']=='IFS' and p['sourceProduct']==model and p['sourceResolutionDegrees']==.25 and p['grid']['step']==.25 and p['hours']==hours
-          print(run.isoformat())
+              assert p['model']=='IFS' and p['sourceProduct']==model and p['sourceResolutionDegrees']==.25 and p['grid']['step']==.25 and p['hours']==covered
+              if short:assert all(set(('temp2','dew','wind','slp','cloud','rainTotal'))<=set(p['frames'][str(h)]) for h in covered)
+          print(run.isoformat());print(covered[-1])
           PY
           }
-          fallback_previous=''
+          fallback_previous=''; fallback_previous_lead=0
           if [ -n "$old" ]; then
             git -C "$dir" fetch --depth=1 --filter=blob:none origin "$ref"
             test "$(git -C "$dir" show -s --format=%s FETCH_HEAD)" = "Generated native map snapshot $model"
             test "$(git -C "$dir" show -s --format=%ae FETCH_HEAD)" = "41898282+github-actions[bot]@users.noreply.github.com"
             test -z "$(git -C "$dir" cat-file -p FETCH_HEAD | sed -n '/^parent /p')"
-            fallback_previous=$(validate old)
-            if [ "$fallback_previous" = "$target" ]; then echo '0.25 degree IFS already current; 0.1 still pending'; exit 0; fi
+            old_metadata=$(validate old)
+            fallback_previous=$(sed -n '1p' <<< "$old_metadata"); fallback_previous_lead=$(sed -n '2p' <<< "$old_metadata")
+            if [ "$fallback_previous" = "$target" ] && [ "$fallback_previous_lead" -ge "$terminal" ]; then echo '0.25 degree IFS already current; 0.1 still pending'; exit 0; fi
           fi
-          args=(--model ifs --ifs-fallback --output "$dir" --minimum-run "$target")
+          args=(--model "$PRODUCT" --ifs-fallback --output "$dir" --minimum-run "$target")
           if [ "$SUFFIX" = '-de' ]; then args+=(--germany); fi
-          if [ -n "$fallback_previous" ]; then args+=(--previous-run "$fallback_previous"); fi
+          if [ -n "$fallback_previous" ]; then args+=(--previous-run "$fallback_previous"); if [ "$PRODUCT" = 'ifs-short' ]; then args+=(--previous-lead "$fallback_previous_lead"); fi; fi
           python scripts/ingest-native-maps.py "${args[@]}"
-          new=$(validate new)
+          if [ ! -s "$dir/index.json" ]; then echo 'No newer complete fallback'; exit 0; fi
+          new_metadata=$(validate new)
+          new=$(sed -n '1p' <<< "$new_metadata"); new_lead=$(sed -n '2p' <<< "$new_metadata")
           test "$new" = "$target"
-          test -z "$fallback_previous" || [[ "$new" > "$fallback_previous" ]]
+          if [ -n "$fallback_previous" ]; then
+            if [ "$new" = "$fallback_previous" ]; then test "$PRODUCT" = 'ifs-short'; test "$new_lead" -gt "$fallback_previous_lead"; else [[ "$new" > "$fallback_previous" ]]; fi
+          fi
           python scripts/check-native-snapshot-size.py "$dir"
           git -C "$dir" config user.name 'github-actions[bot]'
           git -C "$dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'

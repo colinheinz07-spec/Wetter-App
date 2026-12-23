@@ -2,9 +2,9 @@
 import argparse,ast,datetime as dt,sys,urllib.error,runpy,tempfile
 from pathlib import Path
 from types import SimpleNamespace
-p=Path(__file__).with_name('ingest-native-maps.py');tree=ast.parse(p.read_text());selected={'IFSCyclePending','choose_ready_native_ifs','main'}
+p=Path(__file__).with_name('ingest-native-maps.py');tree=ast.parse(p.read_text());selected={'IFSCyclePending','choose_ready_native_ifs','choose_ready_native_ifs_short','main'}
 module=ast.Module(body=[n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in selected],type_ignores=[])
-now=dt.datetime(2026,12,22,18,tzinfo=dt.timezone.utc);cycle=now.replace(hour=12);old=cycle-dt.timedelta(hours=12)
+now=dt.datetime(2026,12,22,19,tzinfo=dt.timezone.utc);cycle=now.replace(hour=12);short_cycle=now.replace(hour=18);old=cycle-dt.timedelta(hours=12)
 class Clock(dt.datetime):
  @classmethod
  def now(cls,tz=None):return now
@@ -15,7 +15,7 @@ class Writer:
  def add(self,g,h,data,scales):self.steps.append(h);self.meta['grid']=g
  def finish(self):pass
 
-def run_case(regional,fallback,mode='ready'):
+def run_case(regional,fallback,mode='ready',short=False):
  global writes
  writes=[];reads=[]
  core={'temp2','wind'}
@@ -32,9 +32,9 @@ def run_case(regional,fallback,mode='ready'):
   return ['temp2'] if mode=='incomplete' else list(core)
  space={'index':index};exec('def frame(run,h):\n return None,index(run,h)',space)
  api=dict(frame=space['frame'],selected=lambda r:[(None,(k,)) for k in r],CORE=core,SCALES={},PRODUCTS={'ifs':('','','','IFS')})
- env=dict(argparse=argparse,runpy=SimpleNamespace(run_path=lambda *a:{'load_ingester':lambda:api}),HERE=Path('.'),PRODUCTS=('ifs',),GERMANY=(3.8,16.7,46.3,55.8),dt=clock,urllib=urllib,time=SimpleNamespace(sleep=lambda _:None),MAX_AGE_HOURS={'ifs':19},global_grid=lambda step,b:([],[],{'step':step}),germany_hours=lambda m:list(range(0,145,3))+list(range(150,361,6)),Maps=Writer,ecmwf_high_index=high,publishable_cycle=lambda *a,**kw:True)
+ env=dict(argparse=argparse,runpy=SimpleNamespace(run_path=lambda *a:{'load_ingester':lambda:api}),HERE=Path('.'),PRODUCTS=('ifs','ifs-short'),GERMANY=(3.8,16.7,46.3,55.8),dt=clock,urllib=urllib,time=SimpleNamespace(sleep=lambda _:None),MAX_AGE_HOURS={'ifs':19,'ifs-short':16},global_grid=lambda step,b:([],[],{'step':step}),germany_hours=lambda m:list(range(0,145,3)) if m=='ifs-short' else list(range(0,145,3))+list(range(150,361,6)),Maps=Writer,ecmwf_high_index=high,publishable_cycle=lambda *a,**kw:True)
  exec(compile(module,str(p),'exec'),env)
- sys.argv=[str(p),'--model','ifs','--output','not-written','--minimum-run',cycle.isoformat()]+(['--germany'] if regional else [])+(['--ifs-fallback'] if fallback else [])
+ sys.argv=[str(p),'--model','ifs-short' if short else 'ifs','--output','not-written','--minimum-run',(short_cycle if short else cycle).isoformat()]+(['--germany'] if regional else [])+(['--ifs-fallback'] if fallback else [])
  try:env['main']()
  except Exception as e:return (type(e).__name__,reads,writes)
  return ('success',reads,writes)
@@ -52,3 +52,19 @@ for mode in ('missing','incomplete'):
  assert run_case(True,True,mode)[0]=='IFSCyclePending'
 assert run_case(True,False,'transport')[0]=='HTTPError'
 print('PASS native 0.1 split vs 0.25 combined, full lead ranges, explicit provenance, incomplete/404 distinct from transport errors')
+
+for regional in (False,True):
+ for fallback in (False,True):
+  state,reads,writes=run_case(regional,fallback,short=True);assert state=='success',(state,reads)
+  w=writes[0];assert w.steps==(list(range(0,145,3)) if regional else list(range(0,91,6)))
+  assert w.meta['grid']['step']==(.25 if fallback else .1)
+  assert all(r[1]==short_cycle for r in reads)
+  assert set(r[0] for r in reads)==({'combined'} if fallback else {'split'})
+  if fallback:
+   assert w.meta['sourceProduct']=='ifs-short-fallback'+('-de' if regional else '')
+   assert w.meta['sourceResolutionDegrees']==.25
+   if not regional:assert w.points.meta['sourceProduct']=='ifs-short-fallback'
+  else:assert 'sourceProduct' not in w.meta
+for mode in ('missing','incomplete'):assert run_case(True,True,mode,short=True)[0]=='IFSCyclePending'
+assert run_case(True,False,'transport',short=True)[0]=='HTTPError'
+print('PASS short cycle native/fallback complete prefixes, explicit distinct source product, no long branch, pending vs transport')
