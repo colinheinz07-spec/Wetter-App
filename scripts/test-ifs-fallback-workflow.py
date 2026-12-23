@@ -46,3 +46,30 @@ for regional in (False,True):
    finally:sys.argv=orig
    assert ok==(bad is None),(regional,bad)
 print('PASS workflow shell, native prior/point repair floor, exact fallback horizons/resolution/provenance, mixed map/point generation rejected')
+# 06/18 UTC uses its own 16h budget, independently of long-run branches.
+short_cycle=(now-dt.timedelta(hours=6)).replace(hour=((now-dt.timedelta(hours=6)).hour//12)*12,minute=0,second=0,microsecond=0)+dt.timedelta(hours=6)
+def short_meta(regional,lead,step=.1,point=False):
+ h=list(range(0,lead+1,3 if regional else 6))
+ return {**meta(regional,step,point),'run':short_cycle.isoformat(),'hours':h,'frames':{str(x):core for x in h},**({'sourceResolutionDegrees':.25,'sourceProduct':'ifs-short-fallback'+('-de' if regional else '')} if step==.25 else {})}
+assert primary({'index.json':short_meta(True,120)},'ifs-short-de')[0]==[short_cycle.isoformat(),'120',short_cycle.isoformat()]
+assert primary({'index.json':short_meta(False,90),'point-index.json':short_meta(False,90,point=True)},'ifs-short')[0]==[short_cycle.isoformat(),'90',short_cycle.isoformat()]
+assert primary({'index.json':short_meta(False,90)},'ifs-short')[0]==['','',short_cycle.isoformat()]
+for reg,lead in ((False,90),(True,90),(True,144)):
+ for bad in (None,'hole','wrong_run','wrong_product','over_age','wrong_step','point_generation'):
+  if reg and bad=='point_generation':continue
+  with tempfile.TemporaryDirectory() as d:
+   m=short_meta(reg,lead,.25);p=short_meta(False,90,.25,True)
+   if bad=='hole':m['hours'].pop(2)
+   if bad=='wrong_run':m['run']=cycle.isoformat()
+   if bad=='wrong_product':m['sourceProduct']='ifs-fallback'+('-de' if reg else '')
+   if bad=='over_age':m['run']=(short_cycle-dt.timedelta(hours=24)).isoformat()
+   if bad=='wrong_step':m['grid']['step']=.1
+   if bad=='point_generation':p['generated']=(now-dt.timedelta(seconds=1)).isoformat()
+   Path(d,'index.json').write_text(json.dumps(m));Path(d,'point-index.json').write_text(json.dumps(p))
+   orig=sys.argv;sys.argv=['-',d,'ifs-short-fallback'+('-de' if reg else ''),'new'];ok=True
+   try:
+    with contextlib.redirect_stdout(io.StringIO()):exec(compile(validator,'workflow-short-fallback','exec'),{})
+   except AssertionError:ok=False
+   finally:sys.argv=orig
+   assert ok==(bad is None),(reg,lead,bad)
+print('PASS short fallback strict run, complete prefix, 16h bound, no cross-product overwrite; same-cycle native point repair floor')

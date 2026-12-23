@@ -352,12 +352,12 @@ def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=Non
             return run,complete
     if prior is not None and (floor is None or prior>=floor) and current-prior<=dt.timedelta(hours=MAX_AGE_HOURS['ifs-short']):
         return prior,None
-    raise RuntimeError('No fresh IFS short cycle with a complete supported inventory')
+    raise IFSCyclePending('No fresh IFS short cycle with a complete supported inventory')
 
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--model',choices=PRODUCTS,required=True);p.add_argument('--output',required=True);p.add_argument('--max-steps',type=int);p.add_argument('--germany',action='store_true');p.add_argument('--previous-run');p.add_argument('--minimum-run');p.add_argument('--previous-lead',type=int);p.add_argument('--ifs-fallback',action='store_true');args=p.parse_args()
-    if args.ifs_fallback and args.model!='ifs':p.error('--ifs-fallback requires --model ifs')
+    if args.ifs_fallback and args.model not in ('ifs','ifs-short'):p.error('--ifs-fallback requires --model ifs or ifs-short')
     if args.max_steps is not None and (args.max_steps!=2 or args.minimum_run):p.error('only a two-step smoke test may limit source steps')
     model=args.model
     if model.startswith('icon-'):
@@ -414,7 +414,7 @@ def main():
         hourly_points=gfs and args.germany
         writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None,extended_points=hourly_points and not args.max_steps)
         if args.ifs_fallback:
-            provenance=dict(sourceProduct='ifs-fallback-de' if args.germany else 'ifs-fallback',sourceResolutionDegrees=.25)
+            provenance=dict(sourceProduct=model+'-fallback'+('-de' if args.germany else ''),sourceResolutionDegrees=.25)
             writer.meta.update(provenance)
             if writer.points:writer.points.meta.update(provenance)
         previous={}

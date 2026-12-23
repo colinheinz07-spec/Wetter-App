@@ -4,7 +4,7 @@ const slot=Date.parse('2026-12-16T10:00:00Z'),products=[...groups.flatMap(g=>g.p
 assert.equal(new Set(nativeGroups.map(p=>p.id)).size,12);
 assert(products.some(p=>p.path==='main/data/aifs-ens-control.meta.json'));
 assert(products.some(p=>p.path==='generated-live-ruc/index.json'));
-const entry=p=>({model:({'ifs-short':'IFS','aifs-ens-control':'AIFS-ENS Control'})[p.id.replace(/-de$/,'')]||p.id.replace(/-de$/,'').toUpperCase(),run:new Date(expected(p,slot)).toISOString(),generated:new Date(expected(p,slot)+60000).toISOString(),maxHour:p.lead,hours:[0,p.lead||1]});
+const entry=p=>{const shortNative=p.id.startsWith('ifs-short')&&!p.compact,run=shortNative?Math.floor((slot-6*3600000)/(12*3600000))*12*3600000+6*3600000:expected(p,slot);return {model:({'ifs-short':'IFS','aifs-ens-control':'AIFS-ENS Control'})[p.id.replace(/-de$/,'')]||p.id.replace(/-de$/,'').toUpperCase(),run:new Date(run).toISOString(),generated:new Date(run+60000).toISOString(),maxHour:p.lead,hours:shortNative?Array.from({length:1+90/(p.id.endsWith('-de')?3:6)},(_,i)=>i*(p.id.endsWith('-de')?3:6)):[0,p.lead||1],...(shortNative?{grid:{step:.1}}:{})}};
 let dispatched=[],reads=[],logs=[],missing=new Set(),pending=[];
 const opts={slot,now:slot+1000,read:async path=>{reads.push(path);return missing.has(path)?{status:404}:{ok:true,json:async()=>entry(byPath.get(path))}},
  history:async workflow=>workflow==='native-maps.yml'?pending:[],
@@ -72,5 +72,6 @@ const shortIFS=products.filter(p=>p.id==='ifs-short'||p.id==='ifs-short-de');
 for(const p of shortIFS){
  const previous={...entry(p),run:'2026-12-22T06:00:00Z',generated:'2026-12-22T07:00:00Z'};
  assert.equal(checkManifest(p,previous,nineteen,nineteen+1).state,'current');
+ if(!p.compact){const oldRun=Date.parse(previous.run),limit=oldRun+16*3600000;assert.equal(checkManifest(p,previous,limit,limit).state,'current');assert.equal(checkManifest(p,previous,limit,limit+1).state,'behind');}
 }
 console.log('PASS IFS main 19h ceiling triggers independent recovery without schedule change');
