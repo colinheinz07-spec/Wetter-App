@@ -75,3 +75,27 @@ for(const p of shortIFS){
  if(!p.compact){const oldRun=Date.parse(previous.run),limit=oldRun+16*3600000;assert.equal(checkManifest(p,previous,limit,limit).state,'current');assert.equal(checkManifest(p,previous,limit,limit+1).state,'behind');}
 }
 console.log('PASS IFS main 19h ceiling triggers independent recovery without schedule change');
+
+// Optional repair uses the existing product lane, never treats a 429 as absence.
+const {missingWarningBundles}=await import('./model-hourly.mjs');
+const primary='generated-native-icon-d2-de/';
+const repairRows=new Map([[primary+'index.json',{run:new Date(slot-3600000).toISOString(),generated:new Date(slot-60000).toISOString()}]]);
+const repairEntry=repairRows.get(primary+'index.json');
+for(const [indexStatus,markerStatus,marker,expect] of [[404,404,null,1],[429,404,null,0],[404,429,null,0],[404,200,{schema:1,reason:'size_budget',...repairEntry},0],[200,404,null,0]]){
+ const read=async p=>p===primary+'warning-bundle/index.json'?{status:indexStatus,ok:indexStatus===200}:p===primary+'warning-bundle/unavailable.json'?{status:markerStatus,ok:markerStatus===200,json:async()=>marker}:{status:404,ok:false};
+ const result=await missingWarningBundles({rows:repairRows,read,slot,now:slot+1000});assert.equal(result.size,expect);
+}
+const repairPaths=new Set(['generated-native-icon-d2-de','generated-native-icon-eu-de','generated-native-gfs-de']);
+let regularMissing=false;
+const repairOpts={...opts,now:slot+1000,repairBundles:true,history:async()=>[],read:async path=>{
+ if(path.endsWith('/warning-bundle/index.json'))return {status:repairPaths.has(path.split('/')[0])?404:200,ok:!repairPaths.has(path.split('/')[0])};
+ if(path.endsWith('/warning-bundle/unavailable.json')||path.includes('fallback-de/'))return {status:404,ok:false};
+ if(regularMissing&&path==='generated-native-ifs-de/index.json')return {status:404,ok:false};
+ return {ok:true,status:200,json:async()=>entry(byPath.get(path))};
+}};
+dispatched=[];let repair=await coordinate(repairOpts);
+assert.equal(dispatched.length,1);assert.deepEqual(dispatched[0],{workflow:'native-maps.yml',inputs:{product:'icon-d2-de',products:'["icon-d2-de"]',bundle_only_products:'["icon-d2-de"]'}});
+assert.equal(repair.result.filter(r=>r.state==='bundle_repair_waiting').length,2);
+regularMissing=true;dispatched=[];await coordinate(repairOpts);
+assert.deepEqual(dispatched,[{workflow:'native-maps.yml',inputs:{product:'ifs-de',products:'["ifs-de"]'}}]);
+console.log('PASS confirmed bundle absence, unknown/429, size-budget marker, one repair-only lane and normal import priority');

@@ -23,11 +23,15 @@ on:
         description: 'Optional validated JSON list of due products from central control'
         required: false
         type: string
+      bundle_only_products:
+        description: Optional validated subset of regional products for bundle repair without model reimport
+        required: false
+        type: string
   push:
     branches: [main]
     paths: ['.github/native-map-refresh.json']
   pull_request:
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-ifs-fallback-producer.py', 'scripts/test-ifs-fallback-workflow.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', 'scripts/build-warning-bundle.py', 'scripts/test-warning-bundle.py', '.github/native-map-refresh.json']
+    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-ifs-fallback-producer.py', 'scripts/test-ifs-fallback-workflow.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', 'scripts/build-warning-bundle.py', 'scripts/test-warning-bundle.py', 'scripts/backfill-warning-bundle.py', 'scripts/test-backfill-warning-bundle.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
     # Native IFS (0.1°) arrives about two hours after the compact 0.25° tier.
@@ -62,6 +66,7 @@ jobs:
           CRON: ${{ github.event.schedule }}
           PRODUCT: ${{ inputs.product }}
           PRODUCTS: ${{ inputs.products }}
+          BUNDLE_ONLY_PRODUCTS: ${{ inputs.bundle_only_products }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import datetime as dt
@@ -103,9 +108,15 @@ jobs:
                   raise SystemExit('Unknown native product; no import started')
               if minimum:
                   items[0]['minimum'] = minimum
+          bundle_only=json.loads(os.environ.get('BUNDLE_ONLY_PRODUCTS') or '[]')
+          regional={'icon-d2-de','icon-eu-de','ifs-de','ifs-short-de','gfs-de'}
+          if not isinstance(bundle_only,list) or not all(isinstance(p,str) for p in bundle_only) or len(set(bundle_only))!=len(bundle_only) or bundle_only and event!='workflow_dispatch' or not set(bundle_only)<=regional & {item['model']+item['suffix'] for item in items}:
+              raise SystemExit('Invalid regional bundle-only batch')
+          for item in items:item['bundleOnly']=item['model']+item['suffix'] in bundle_only
           print('matrix=' + json.dumps({'include': items}, separators=(',', ':')))
           PY
   import:
+    name: import (${{ matrix.model }}${{ matrix.suffix == '-de' && ', -de' || '' }})
     needs: plan
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -130,9 +141,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install 'eccodes>=2.42' numpy 'scipy>=1.13'
+        if: ${{ !matrix.bundleOnly }}
       - name: Verify optional warning transport
         if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
-        run: python scripts/test-warning-bundle.py
+        run: |
+          python scripts/test-warning-bundle.py
+          python scripts/test-backfill-warning-bundle.py
       - name: Verify native schedule and product isolation
         if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
         run: python scripts/test-native-gfs-schedule.py
@@ -163,7 +177,7 @@ jobs:
               assert p['sourceProduct']==m['sourceProduct'] and p['run']==m['run'] and p['generated']==m['generated'] and p['grid']['step']==.25
           PYTEST
       - name: Prepare disposable generated-data branch
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !matrix.bundleOnly
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ matrix.model }}${{ matrix.suffix }}
@@ -214,6 +228,7 @@ jobs:
           fi
           printf '%s\n' "$old" > "$RUNNER_TEMP/native-old"
       - name: Import source-resolution weather fields
+        if: ${{ !matrix.bundleOnly }}
         env:
           MINIMUM_RUN: ${{ matrix.minimum }}
         run: |
@@ -241,7 +256,7 @@ jobs:
             elif [ "$status" != 0 ]; then exit "$status"; fi
           fi
       - name: Publish complete rolling data snapshot
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !matrix.bundleOnly
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ matrix.model }}${{ matrix.suffix }}
@@ -272,7 +287,7 @@ jobs:
           git -C "$dir" commit -m "Generated native map snapshot $MODEL"
           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
       - name: Publish separate IFS 0.25 degree fallback if preferred cycle still pending
-        if: github.event_name != 'pull_request' && (matrix.model == 'ifs' || matrix.model == 'ifs-short')
+        if: github.event_name != 'pull_request' && (matrix.model == 'ifs' || matrix.model == 'ifs-short') && !matrix.bundleOnly
         env:
           GH_TOKEN: ${{ github.token }}
           SUFFIX: ${{ matrix.suffix }}
@@ -370,3 +385,14 @@ jobs:
           git -C "$dir" commit -m "Generated native map snapshot $model"
           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
           echo '0.25 degree IFS fallback published; 0.1 degree upgrade pending'
+      - name: Backfill exact existing regional warning transport
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.suffix == '-de' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ matrix.model }}${{ matrix.suffix }}
+        run: |
+          gh auth setup-git
+          args=("$MODEL")
+          case "$MODEL" in ifs-de) args+=(ifs-fallback-de);; ifs-short-de) args+=(ifs-short-fallback-de);; esac
+          python scripts/backfill-warning-bundle.py "https://github.com/${{ github.repository }}.git" "${args[@]}"

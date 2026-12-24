@@ -34,3 +34,17 @@ for bad in ['[]','["gfs-de","gfs-de"]','["gfs-de","fake"]','["ifs-de","gfs-de"]'
         pass
     else:
         raise AssertionError('Invalid native batch accepted: '+bad)
+# Bundle-only is not an import of fresh source data or another cron.
+def bundle_jobs(value):
+    out=StringIO()
+    with patch.dict('os.environ',{'EVENT':'workflow_dispatch','CRON':'','PRODUCT':'gfs-de','PRODUCTS':'["gfs-de","ifs-de"]','BUNDLE_ONLY_PRODUCTS':value}),redirect_stdout(out):
+        exec(program,{})
+    return [(r['model'],r['suffix'],r['bundleOnly']) for r in json.loads(out.getvalue().split('=',1)[1])['include']]
+assert bundle_jobs('["gfs-de"]')==[('ifs','-de',False),('gfs','-de',True)]
+for invalid in ['["icon-d2-de"]','["gfs"]','["gfs-de","gfs-de"]','[1]','{}']:
+    try:bundle_jobs(invalid);raise AssertionError('invalid bundle-only batch accepted')
+    except SystemExit:pass
+assert 'name: import (${{ matrix.model }}${{ matrix.suffix == \'-de\' && \', -de\' || \'\' }})' in src
+assert 'Backfill exact existing regional warning transport' in src and "matrix.suffix == '-de'" in src
+assert 'continue-on-error: true' in src
+print('PASS bundle-only matrix limited to selected regional lanes; old job names and optional final backfill')
