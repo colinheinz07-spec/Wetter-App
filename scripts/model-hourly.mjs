@@ -141,7 +141,27 @@ export async function planIFSShortReadiness({id,rows,products,now,probe,read}){
  if(coarseResult==='pending')return {due:false,reason:'source_pending'};
  return {due,reason:'fallback_unknown'};
 }
-export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null}){
+export async function missingWarningBundles({rows,read,slot,now,log=()=>{}}) {
+ const repairs=new Set();
+ for(const id of ['icon-d2-de','icon-eu-de','ifs-de','ifs-short-de','gfs-de']){
+  for(const product of [id,...(id.startsWith('ifs')?[id.replace(/-de$/,'-fallback-de')]:[])]){
+   const root='generated-native-'+product+'/';
+   try {
+    let m=rows.get(root+'index.json');
+    if(product!==id){const r=await read(root+'index.json',slot);if(!r.ok)continue;m=await r.json();if(m.schema!==2||m.model!=='IFS'||m.sourceProduct!==product||m.grid?.step!==.25||m.sourceResolutionDegrees!==.25)continue;}
+    const run=Date.parse(m?.run),built=Date.parse(m?.generated);
+    if(!Number.isFinite(run)||!Number.isFinite(built)||run>now||built<run||built>now+5*60000||now-run>(id==='icon-d2-de'?18:24)*HOUR)continue;
+    const r=await read(root+'warning-bundle/index.json',slot);if(r.status!==404)continue;
+    const marker=await read(root+'warning-bundle/unavailable.json',slot);
+    if(marker.ok){const v=await marker.json();if(v.schema===1&&v.reason==='size_budget'&&v.run===m.run&&v.generated===m.generated)continue;continue;}
+    if(marker.status!==404)continue;
+    repairs.add(id);log({kind:'warning-bundle-repair',product,run:m.run,state:'missing_confirmed'});
+   }catch{log({kind:'warning-bundle-repair',product,state:'unknown'});}
+  }
+ }
+ return repairs;
+}
+export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null,repairBundles=false}){
  if(!Number.isFinite(slot)||slot%HOUR||now<slot||now-slot>=HOUR)throw Error('expired or invalid hourly slot');
  const rows=new Map(),products=[...groups.flatMap(g=>g.products),...nativeGroups];
  // One product's transient failure must never abort the remaining checks.
@@ -173,12 +193,15 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
   const short=id.startsWith('ifs-short'),fn=short?planIFSShortReadiness:planIFSNativeReadiness;
   return [id,await fn({id,rows,products:nativeGroups,now,probe:short?probeShort:probe,read:path=>read(path,slot)})];
  })));
+ // Optional transport maintenance must never delay a due source import.
+ const normalDue=nativeIds.some(id=>plans.has(id)?plans.get(id).due:nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'));
+ const bundleRepairs=repairBundles&&!normalDue?await missingWarningBundles({rows,read,slot,now,log}):new Set(),bundleOnly=new Set();
  for(const id of nativeIds){
   const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'),plan=plans.get(id);
   if(plan){
    log({kind:id.startsWith('ifs-short')?'ifs-short-source-readiness':'ifs-source-readiness',product:id,...plan});
-   if(plan.due)stale.push(id);else add('native-maps.yml',id,['source_pending','fallback_already_published'].includes(plan.reason)?plan.reason:'already_current');
-  }else if(due)stale.push(id);else add('native-maps.yml',id,'already_current');
+   if(plan.due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,['source_pending','fallback_already_published'].includes(plan.reason)?plan.reason:'already_current');
+  }else if(due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,'already_current');
  }
  if(stale.length){
   try{
@@ -202,10 +225,13 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
    if(!blocked){for(const id of stale)add('native-maps.yml',id,'unknown_active_lanes');}
    else{
     // One targeted matrix dispatch for every due and currently free lane.
-    const ready=stale.filter(id=>!blocked.has(id));
+    const regular=stale.filter(id=>!blocked.has(id)&&!bundleOnly.has(id));
+    const allowedRepair=regular.length===0&&blocked.size<3?stale.filter(id=>!blocked.has(id)&&bundleOnly.has(id)).slice(0,1):[];
+    const ready=[...regular,...allowedRepair];
+    for(const id of stale.filter(id=>bundleOnly.has(id)&&!blocked.has(id)&&!allowedRepair.includes(id)))add('native-maps.yml',id,'bundle_repair_waiting');
     for(const id of stale.filter(id=>blocked.has(id)))add('native-maps.yml',id,'running');
     if(ready.length){
-     try{await dispatch('native-maps.yml',{product:ready[0],products:JSON.stringify(ready)});for(const id of ready)add('native-maps.yml',id,'dispatched');}
+     try{await dispatch('native-maps.yml',{product:ready[0],products:JSON.stringify(ready),...(ready.some(id=>bundleOnly.has(id))?{bundle_only_products:JSON.stringify(ready.filter(id=>bundleOnly.has(id)))}:{})});for(const id of ready)add('native-maps.yml',id,'dispatched');}
      catch{for(const id of ready)add('native-maps.yml',id,'failed');}
     }
    }
@@ -222,7 +248,7 @@ async function main(){
  };
  const indexReads=new Map();
  const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
- const result=await coordinate({slot,now:Date.now(),
+ const result=await coordinate({slot,now:Date.now(),repairBundles:true,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
   read:(path,t)=>fetch('https://raw.githubusercontent.com/'+repo+'/'+path+'?hourly='+t,{cache:'no-store',signal:AbortSignal.timeout(10000)}),
   history:async workflow=>(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
