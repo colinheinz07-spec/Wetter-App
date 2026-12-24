@@ -27,7 +27,7 @@ on:
     branches: [main]
     paths: ['.github/native-map-refresh.json']
   pull_request:
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-ifs-fallback-producer.py', 'scripts/test-ifs-fallback-workflow.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', '.github/native-map-refresh.json']
+    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-ifs-fallback-producer.py', 'scripts/test-ifs-fallback-workflow.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', 'scripts/build-warning-bundle.py', 'scripts/test-warning-bundle.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
     # Native IFS (0.1°) arrives about two hours after the compact 0.25° tier.
@@ -130,6 +130,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install 'eccodes>=2.42' numpy 'scipy>=1.13'
+      - name: Verify optional warning transport
+        if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
+        run: python scripts/test-warning-bundle.py
       - name: Verify native schedule and product isolation
         if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
         run: python scripts/test-native-gfs-schedule.py
@@ -247,11 +250,23 @@ jobs:
           ref="refs/heads/generated-native-$MODEL"
           if [ ! -s "$dir/index.json" ]; then echo 'No new run to publish'; exit 0; fi
           old=$(< "$RUNNER_TEMP/native-old")
+          # Optional compact native warning transport; do not jeopardize the underlying model.
+          case "$MODEL" in
+            icon-d2-de|icon-eu-de|ifs-de|ifs-short-de|gfs-de)
+              if ! python scripts/build-warning-bundle.py "$dir"; then
+                rm -rf "$dir/warning-bundle"
+                echo 'Optional warning bundle failed; native model remains eligible'
+              fi ;;
+          esac
           # Never approach GitHub's 2 GB push limit or put model data on main.
-          python scripts/check-native-snapshot-size.py "$dir"
+          if ! python scripts/check-native-snapshot-size.py "$dir"; then
+            rm -rf "$dir/warning-bundle"
+            python scripts/check-native-snapshot-size.py "$dir"
+          fi
           git -C "$dir" config user.name 'github-actions[bot]'
           git -C "$dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C "$dir" add -- '*.json.gz' index.json
+          if [ -f "$dir/warning-bundle/index.json" ]; then git -C "$dir" add -- warning-bundle; fi
           if [ -f "$dir/point-index.json" ]; then git -C "$dir" add -- point-index.json; fi
           if [ -f "$dir/extended/point-index.json" ]; then git -C "$dir" add -- extended/point-index.json; fi
           git -C "$dir" commit -m "Generated native map snapshot $MODEL"
@@ -337,10 +352,20 @@ jobs:
           if [ -n "$fallback_previous" ]; then
             if [ "$new" = "$fallback_previous" ]; then test "$PRODUCT" = 'ifs-short'; test "$new_lead" -gt "$fallback_previous_lead"; else [[ "$new" > "$fallback_previous" ]]; fi
           fi
-          python scripts/check-native-snapshot-size.py "$dir"
+          if [ "$SUFFIX" = '-de' ]; then
+            if ! python scripts/build-warning-bundle.py "$dir"; then
+              rm -rf "$dir/warning-bundle"
+              echo 'Optional fallback warning bundle failed; native model remains eligible'
+            fi
+          fi
+          if ! python scripts/check-native-snapshot-size.py "$dir"; then
+            rm -rf "$dir/warning-bundle"
+            python scripts/check-native-snapshot-size.py "$dir"
+          fi
           git -C "$dir" config user.name 'github-actions[bot]'
           git -C "$dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C "$dir" add -- '*.json.gz' index.json
+          if [ -f "$dir/warning-bundle/index.json" ]; then git -C "$dir" add -- warning-bundle; fi
           if [ -f "$dir/point-index.json" ]; then git -C "$dir" add -- point-index.json; fi
           git -C "$dir" commit -m "Generated native map snapshot $model"
           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
