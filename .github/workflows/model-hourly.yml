@@ -1,13 +1,25 @@
 name: WetterNah central hourly forecast control
+run-name: WetterNah model control ${{ inputs.mode || 'hourly' }} ${{ inputs.slot_utc }}
 on:
   workflow_dispatch:
     inputs:
       slot_utc:
-        description: 'Full UTC hour from the model Worker'
+        description: 'UTC slot from the existing model Worker'
         required: true
         type: string
+      mode:
+        description: 'Mandatory hourly or narrow native IFS source check'
+        required: false
+        type: choice
+        default: hourly
+        options: [hourly, source_probe]
+      probe_products:
+        description: 'JSON list of targeted native short IFS products, source mode only'
+        required: false
+        type: string
+        default: '[]'
   pull_request:
-    paths: ['scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -20,6 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: node scripts/test-model-hourly.mjs
       - run: node scripts/test-ifs-fallback-coordinator.mjs
+      - run: node scripts/test-ifs-source-early.mjs
       - run: python scripts/test-native-gfs-schedule.py
   coordinate:
     needs: verify
@@ -38,3 +51,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          MODEL_PROBE_PRODUCTS: ${{ inputs.probe_products }}

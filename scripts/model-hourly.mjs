@@ -117,7 +117,7 @@ export async function planIFSNativeReadiness({id,rows,products,now,probe,read}){
 // Check the latest short cycle even before its nominal publication lag. A
 // healthy native prefix is authoritative per lead; independently probe only
 // the next missing lead, and never vote a second IFS family.
-export async function planIFSShortReadiness({id,rows,products,now,probe,read}){
+export async function planIFSShortReadiness({id,rows,products,now,probe,read,nativeOnly=false}){
  const required=products.filter(p=>p.id===id),due=required.some(p=>rows.get(p.path)?.state!=='current');
  const cycle=Math.floor((now-6*HOUR)/(12*HOUR))*12*HOUR+6*HOUR;
  const regional=id==='ifs-short-de',stride=regional?3:6,terminal=regional?144:90;
@@ -126,6 +126,7 @@ export async function planIFSShortReadiness({id,rows,products,now,probe,read}){
  const check=async(resolution,lead)=>{try{return await probe({run:cycle,lead,resolution})}catch{return 'unknown'}};
  const nativeResult=await check(.1,nativeLead?nativeLead+stride:90);
  if(nativeResult==='ready')return {due:true,reason:'native_ready'};
+ if(nativeOnly)return {due:false,reason:nativeResult==='pending'?'source_pending':'native_unknown'};
  if(nativeResult!=='pending')return {due,reason:'native_unknown'};
  const branch='ifs-short-fallback'+(regional?'-de':''),paths=regional?['index.json']:['index.json','point-index.json'];
  let coarseLead=0,generated=null;
@@ -161,9 +162,12 @@ export async function missingWarningBundles({rows,read,slot,now,log=()=>{}}) {
  }
  return repairs;
 }
-export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null,repairBundles=false}){
- if(!Number.isFinite(slot)||slot%HOUR||now<slot||now-slot>=HOUR)throw Error('expired or invalid hourly slot');
- const rows=new Map(),products=[...groups.flatMap(g=>g.products),...nativeGroups];
+export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null,repairBundles=false,sourceProbe=null}){
+ const early=sourceProbe!==null;
+ if(early&&(!Array.isArray(sourceProbe)||sourceProbe.length<1||sourceProbe.length>2||new Set(sourceProbe).size!==sourceProbe.length||sourceProbe.some(id=>!['ifs-short','ifs-short-de'].includes(id))||typeof probeShort!=='function'))throw Error('invalid source probe targets');
+ if(!Number.isSafeInteger(slot)||slot%(early?300000:HOUR)||early&&slot%HOUR===0||!Number.isSafeInteger(now)||now<slot||now-slot>=HOUR)throw Error('expired or invalid model coordination slot');
+ const targets=early?sourceProbe:nativeIds;
+ const rows=new Map(),products=early?nativeGroups.filter(p=>targets.includes(p.id)):[...groups.flatMap(g=>g.products),...nativeGroups];
  // One product's transient failure must never abort the remaining checks.
  for(const p of products){
   let state;
@@ -173,7 +177,7 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
  }
  const result=[],add=(workflow,target,state)=>{const entry={workflow,target,state};result.push(entry);log({kind:'model-control',...entry});};
  const decisions=new Map();
- for(const g of groups){
+ for(const g of early?[]:groups){
   if(g.products.every(p=>rows.get(p.path).state==='current')){add(g.workflow,null,'already_current');decisions.set(g.workflow,'already_current');continue;}
   if(g.after&&['running','dispatched','unknown_history','failed'].includes(decisions.get(g.after))){add(g.workflow,null,'awaiting_upstream');continue;}
   try{
@@ -189,19 +193,19 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
  // At most four concurrent IFS lane plans, sharing cached source reads in
  // main(). Keep their worst-case network waits independent of one another.
  // Actual dispatch order and existing per-product active-job checks stay unchanged.
- const plans=new Map(await Promise.all(nativeIds.filter(id=>probe&&(id==='ifs'||id==='ifs-de')||probeShort&&(id==='ifs-short'||id==='ifs-short-de')).map(async id=>{
+ const plans=new Map(await Promise.all(targets.filter(id=>probe&&(id==='ifs'||id==='ifs-de')||probeShort&&(id==='ifs-short'||id==='ifs-short-de')).map(async id=>{
   const short=id.startsWith('ifs-short'),fn=short?planIFSShortReadiness:planIFSNativeReadiness;
-  return [id,await fn({id,rows,products:nativeGroups,now,probe:short?probeShort:probe,read:path=>read(path,slot)})];
+  return [id,await fn({id,rows,products:nativeGroups,now,probe:short?probeShort:probe,read:path=>read(path,slot),nativeOnly:early})];
  })));
  // Optional transport maintenance must never delay a due source import.
- const normalDue=nativeIds.some(id=>plans.has(id)?plans.get(id).due:nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'));
- const bundleRepairs=repairBundles&&!normalDue?await missingWarningBundles({rows,read,slot,now,log}):new Set(),bundleOnly=new Set();
- for(const id of nativeIds){
+ const normalDue=targets.some(id=>plans.has(id)?plans.get(id).due:nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'));
+ const bundleRepairs=!early&&repairBundles&&!normalDue?await missingWarningBundles({rows,read,slot,now,log}):new Set(),bundleOnly=new Set();
+ for(const id of targets){
   const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'),plan=plans.get(id);
   if(plan){
    log({kind:id.startsWith('ifs-short')?'ifs-short-source-readiness':'ifs-source-readiness',product:id,...plan});
-   if(plan.due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,['source_pending','fallback_already_published'].includes(plan.reason)?plan.reason:'already_current');
-  }else if(due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,'already_current');
+   if(plan.due&&(!early||plan.reason==='native_ready'))stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,(early?['source_pending','native_unknown']:['source_pending','fallback_already_published']).includes(plan.reason)?plan.reason:'already_current');
+  }else if(!early&&due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,'already_current');
  }
  if(stale.length){
   try{
@@ -240,7 +244,9 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
  return {rows:[...rows],result};
 }
 async function main(){
- const repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN,slot=Date.parse(process.env.MODEL_SLOT_UTC);
+ const repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN,slot=Date.parse(process.env.MODEL_SLOT_UTC),mode=process.env.MODEL_MODE||'hourly';
+ if(!['hourly','source_probe'].includes(mode))throw Error('invalid model coordination mode');
+ const sourceProbe=mode==='source_probe'?JSON.parse(process.env.MODEL_PROBE_PRODUCTS||'[]'):null;
  if(repo!==DATA_REPO||!token)throw Error('expected data repository and Actions token');
  const api=async(path,opt={})=>{
   const r=await fetch('https://api.github.com/repos/'+repo+'/actions/'+path,{...opt,signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','Content-Type':'application/json'}});
@@ -248,7 +254,7 @@ async function main(){
  };
  const indexReads=new Map();
  const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
- const result=await coordinate({slot,now:Date.now(),repairBundles:true,
+ const result=await coordinate({slot,now:Date.now(),repairBundles:true,sourceProbe,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
   read:(path,t)=>fetch('https://raw.githubusercontent.com/'+repo+'/'+path+'?hourly='+t,{cache:'no-store',signal:AbortSignal.timeout(10000)}),
   history:async workflow=>(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
