@@ -26,6 +26,16 @@ export const nativeGroups=[
  ...native('gfs-de',6,6,384)
 ];
 const nativeIds=[...new Set(nativeGroups.map(x=>x.id))];
+// Exact three scheduled matrices from native-maps.yml. A workflow run can
+// remain pending after its plan completed and one matrix lane is queued
+// behind a publishing lane. Only a complete, known scheduled matrix is
+// sufficient to distinguish its occupied lanes from unrelated free ones.
+const scheduledNativeMatrices=[
+ nativeIds.filter(id=>!['ifs','ifs-de','gfs-de'].includes(id)),
+ ['ifs','ifs-de'],['gfs-de']
+];
+const pendingScheduledMatrix=r=>r?.status==='pending'&&r?.event==='schedule';
+
 export function expected(product,slot){
  const {cadence,lag,offset=0}=product;
  return (Math.floor((slot-(lag+offset)*HOUR)/(cadence*HOUR))*cadence+offset)*HOUR;
@@ -52,7 +62,7 @@ function nativeLaneSnapshot(runs,jobLists){
  for(const r of runs.filter(x=>active.has(x.status)&&x.event!=='pull_request')){
   const unknown=reason=>({blocked:null,reason,runId:Number.isSafeInteger(r.id)?r.id:null,event:r.event,runStatus:r.status});
   if(!Number.isSafeInteger(r.id))return unknown('invalid_run_id');
-  if(r.status!=='in_progress')return unknown('run_not_started');
+  if(r.status!=='in_progress'&&!pendingScheduledMatrix(r))return unknown('run_not_started');
   const list=jobLists.get(r.id);
   if(!list)return unknown('missing_job_list');
   if(!Array.isArray(list.jobs)||list.total_count!==list.jobs.length)return unknown('incomplete_job_list');
@@ -60,13 +70,18 @@ function nativeLaneSnapshot(runs,jobLists){
   if(plans.length!==1||plans[0].conclusion!=='success'||plans[0].status!=='completed')return unknown('plan_not_confirmed');
   const lanes=list.jobs.filter(j=>j.name!=='plan');
   if(!lanes.length)return unknown('matrix_not_visible');
+  const ids=new Set(),busy=new Set();
   for(const j of lanes){
    const match=/^import \(([^,()]+)(?:,\s*(-de))?\)$/.exec(j.name);
    const id=match&&match[1]+(match[2]||'');
    if(!nativeIds.includes(id))return unknown('unexpected_matrix_job');
+   if(ids.has(id))return unknown('duplicate_matrix_job');
+   ids.add(id);
    if(!(active.has(j.status)||j.status==='completed'))return unknown('unexpected_job_status');
-   if(active.has(j.status))blocked.add(id);
+   if(active.has(j.status))busy.add(id);
   }
+  if(pendingScheduledMatrix(r)&&(!busy.size||!scheduledNativeMatrices.some(expected=>expected.length===ids.size&&expected.every(id=>ids.has(id)))))return unknown('pending_matrix_not_confirmed');
+  for(const id of busy)blocked.add(id);
 
  }
  return {blocked};
@@ -218,7 +233,7 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
      if(!runHistoryOK(runs))snap={reason:'unknown_history'};
      else{
       const pending=runs.filter(r=>active.has(r.status)&&r.event!=='pull_request');
-      const jobLists=new Map(await Promise.all(pending.filter(r=>r.status==='in_progress'&&Number.isSafeInteger(r.id)).map(async r=>[r.id,await jobs(r.id).catch(()=>null)])));
+      const jobLists=new Map(await Promise.all(pending.filter(r=>(r.status==='in_progress'||pendingScheduledMatrix(r))&&Number.isSafeInteger(r.id)).map(async r=>[r.id,await jobs(r.id).catch(()=>null)])));
       snap=nativeLaneSnapshot(runs,jobLists);
      }
     }catch{snap={reason:'history_unavailable'};}

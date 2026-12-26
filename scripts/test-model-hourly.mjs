@@ -99,3 +99,32 @@ assert.equal(repair.result.filter(r=>r.state==='bundle_repair_waiting').length,2
 regularMissing=true;dispatched=[];await coordinate(repairOpts);
 assert.deepEqual(dispatched,[{workflow:'native-maps.yml',inputs:{product:'ifs-de',products:'["ifs-de"]'}}]);
 console.log('PASS confirmed bundle absence, unknown/429, size-budget marker, one repair-only lane and normal import priority');
+
+// Real 26 Dec 21:02 UTC coordinator 52007930486 blocked all due lanes
+// on scheduled run 52001913820, status pending. Its successful plan
+// selected exactly the IFS pair, global lane completed, regional queued
+// behind running 52001158750. Treat only that known complete matrix as
+// independent lanes, not a fully unknown pending run.
+const planOK={name:'plan',status:'completed',conclusion:'success'};
+const globalDone={name:'import (ifs)',status:'completed',conclusion:'success'};
+const regionalPending={name:'import (ifs, -de)',status:'pending',conclusion:null};
+const run20={id:52001158750,event:'workflow_dispatch',status:'in_progress'};
+const queued20={id:52001913820,event:'schedule',status:'pending'};
+const currentJobs=[planOK,globalDone,{name:'import (ifs, -de)',status:'in_progress'}, {name:'import (icon-d2)',status:'completed'},{name:'import (icon-d2, -de)',status:'completed'}];
+const waitingJobs=[planOK,globalDone,regionalPending];
+const packJobs=jobs=>({total_count:jobs.length,jobs});
+const exactJobs=new Map([[run20.id,packJobs(currentJobs)],[queued20.id,packJobs(waitingJobs)]]);
+assert.deepEqual([...activeNativeProducts([run20,queued20],exactJobs)],['ifs-de']);
+for(const list of [[planOK],[planOK,regionalPending],[planOK,globalDone,{...regionalPending,status:'completed'}],[planOK,globalDone,regionalPending,regionalPending],[{...planOK,conclusion:'failure'},globalDone,regionalPending],[planOK,globalDone,{...regionalPending,name:'unknown lane'}]]){
+ assert.equal(activeNativeProducts([queued20],new Map([[queued20.id,packJobs(list)]])),null,'unknown/incomplete pending matrix must block');
+}
+assert.equal(activeNativeProducts([queued20],new Map([[queued20.id,{...packJobs(waitingJobs),total_count:4}]])),null);
+assert.equal(activeNativeProducts([{...queued20,event:'workflow_dispatch'}],exactJobs),null);
+assert.deepEqual([...activeNativeProducts([{...queued20,id:4}],new Map([[4,packJobs([planOK,{name:'import (gfs, -de)',status:'pending'}])]]))],['gfs-de']);
+missing=new Set(['generated-native-ifs-de/index.json','generated-native-icon-eu/index.json','generated-native-icon-eu-de/index.json']);
+dispatched=[];let jobReads=[];
+result=await coordinate({...opts,history:async name=>name==='native-maps.yml'?[run20,queued20]:[],jobs:async id=>{jobReads.push(id);return exactJobs.get(id);}});
+assert.equal(result.result.find(x=>x.target==='ifs-de').state,'running');
+assert.deepEqual(dispatched,[{workflow:'native-maps.yml',inputs:{product:'icon-eu',products:'["icon-eu","icon-eu-de"]'}}]);
+assert.deepEqual(jobReads,[run20.id,queued20.id]);
+console.log('PASS actual scheduled pending IFS-DE matrix: unrelated EU lanes free, missing/duplicate/unplanned job lists fail closed');
