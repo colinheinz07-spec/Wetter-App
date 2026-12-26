@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import http.client
+import json
 from pathlib import Path
 import runpy
 import time
@@ -53,8 +54,45 @@ def get(url, offset=None, length=None, *, open_url=urllib.request.urlopen, wait=
         wait(delay)
 
 
+def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
+    """Select a complete combined IFS index from one official origin.
+    Range offsets must never be reused at another origin.
+    Only exhausted transient primary failures permit a mirror; preserve rate
+    limits, lack of a new source cycle, and all publication validation gates.
+    """
+    primary='https://data.ecmwf.int/forecasts/'
+    if not base.startswith(primary) or '/ifs/0p25/' not in base:
+        raise ValueError('Unexpected combined IFS source')
+    suffix=base[len(primary):]
+    origins=(base, 'https://storage.googleapis.com/ecmwf-open-data/'+suffix,
+             'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'+suffix)
+    for position, origin in enumerate(origins):
+        try:
+            body=fetch(origin+'.index')
+            rows=[{**json.loads(line),'_base':origin} for line in body.splitlines() if line.strip()]
+            if position:print(f'IFS combined index recovered via {origin}.index',flush=True)
+            return rows
+        except urllib.error.HTTPError as error:
+            if (position==len(origins)-1 or error.code not in
+                    (408,500,502,503,504)+((404,) if position else ())):
+                raise
+            if error.headers and error.headers.get('Retry-After') and retry_delay(error.headers,0,now)>0:
+                raise
+        except (OSError,http.client.IncompleteRead):
+            if position==len(origins)-1:
+                raise
+
+
 def load_ingester():
     api=runpy.run_path(str(Path(__file__).with_name('ingest-ifs.py')))
-    api['get'].__globals__['get']=get
+    namespace=api['get'].__globals__
+    namespace['get']=get
     api['get']=get
+    ordinary_index=api['index']
+    def index(run,hour):
+        if namespace['PRODUCT']=='ifs':
+            return combined_ifs_index(get,api['file_base'](run,hour))
+        return ordinary_index(run,hour)
+    namespace['index']=index
+    api['index']=index
     return api

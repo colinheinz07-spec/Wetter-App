@@ -119,3 +119,66 @@ assert choose('2026-12-22T19:00:00+00:00','ifs',False,{0})==(0,[12,0])
 assert choose('2026-12-22T23:04:00+00:00','ifs',True,{6})==(None,[18])
 assert choose('2026-12-22T19:03:56+00:00','aifs',False,{0})==(0,[18,12,6,0])
 print('PASS: IFS compact main/short cycle selection shares existing publication age ceilings')
+
+
+# Real failure 26 Dec 20:17 UTC: compact IFS index exhausted same-origin
+# retry after RemoteDisconnected. Keep each mirror's own GRIB offsets.
+import http.client
+original='https://data.ecmwf.int/forecasts/20261226/12z/ifs/0p25/oper/20261226120000-36h-oper-fc'
+google=original.replace('https://data.ecmwf.int/forecasts/','https://storage.googleapis.com/ecmwf-open-data/')
+aws=original.replace('https://data.ecmwf.int/forecasts/','https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/')
+def mirror_case(outcomes):
+    pending=iter(outcomes); calls=[]
+    def fetch(url):
+        calls.append(url)
+        result=next(pending)
+        if isinstance(result,Exception):raise result
+        return result
+    return lambda: t['combined_ifs_index'](fetch,original,now=lambda:now),calls
+record=b'{"param":"2t","_offset":123,"_length":456}\n'
+r,calls=mirror_case([http.client.RemoteDisconnected(),record])
+assert r()==[{'param':'2t','_offset':123,'_length':456,'_base':google}]
+assert calls==[original+'.index',google+'.index']
+r,calls=mirror_case([http.client.RemoteDisconnected(),HTTPError('url',404,'lag',None,None),record])
+assert r()[0]['_base']==aws and calls==[original+'.index',google+'.index',aws+'.index']
+r,calls=mirror_case([record])
+assert r()[0]['_base']==original and len(calls)==1
+limits=Message();limits['Retry-After']='60'
+for e in [HTTPError('url',404,'missing',None,None),HTTPError('url',429,'limit',None,None),
+          HTTPError('url',403,'auth',None,None),HTTPError('url',503,'retry',limits,None)]:
+    r,calls=mirror_case([e])
+    try:r()
+    except HTTPError as got:assert got is e
+    else:raise AssertionError('Explicit provider limit or absence bypassed')
+    assert len(calls)==1
+r,calls=mirror_case([http.client.RemoteDisconnected()]*3)
+try:r()
+except http.client.RemoteDisconnected:pass
+else:raise AssertionError('Unbounded retry')
+assert len(calls)==3
+r,calls=mirror_case([b'not-json'])
+try:r()
+except json.JSONDecodeError:pass
+else:raise AssertionError('Malformed index accepted')
+assert len(calls)==1
+print('PASS: IFS combined index mirror recovery, exact origin offsets, bounded transient fallback, no rate-limit or absence bypass')
+# Verify the actual wrapper hook used by both compact and native ingest:
+# combined IFS shares the paired index; unrelated AIFS remains unchanged.
+from types import SimpleNamespace
+fake_ns={'PRODUCT':'ifs'}
+exec("def get(*args): raise AssertionError('unpatched transport')\ndef index(run,hour): return ['ordinary']\ndef file_base(run,hour): return source",fake_ns)
+fake_ns['source']=original
+loader_globals=t['load_ingester'].__globals__
+old_runpy,old_get=loader_globals['runpy'],loader_globals['get']
+try:
+    loader_globals['runpy']=SimpleNamespace(run_path=lambda _: dict(fake_ns))
+    loader_globals['get']=lambda url: record
+    wrapped=t['load_ingester']()
+    assert wrapped['index'] is fake_ns['index']
+    assert wrapped['index'](None,36)[0]['_base']==original
+    fake_ns['PRODUCT']='aifs'
+    assert wrapped['index'](None,36)==['ordinary']
+finally:
+    loader_globals['runpy']=old_runpy
+    loader_globals['get']=old_get
+print('PASS: actual loader switches only combined IFS; AIFS unchanged')
