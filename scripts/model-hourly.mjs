@@ -8,7 +8,10 @@ const hourly=(id,cadence,lag)=>({...compact(id,cadence,lag,27),path:'main/data/'
 export const groups=[
  {workflow:'icon-data.yml',products:[compact('icon-d2',3,2,48),compact('icon-eu',6,3,120)]},
  {workflow:'icon-hourly.yml',products:[hourly('icon-d2',3,2),hourly('icon-eu',6,3)]},
- {workflow:'native-points.yml',after:'icon-hourly.yml',products:[point('icon-d2',3,2),point('icon-eu',6,3)]},
+ // Native point tiles read and validate original DWD data independently.
+ // An hourly surface-job dispatch is not a dependency or publication proof.
+ // Both workflows retain their own active-lane and previous-generation guard.
+ {workflow:'native-points.yml',products:[point('icon-d2',3,2),point('icon-eu',6,3)]},
  {workflow:'ifs-data.yml',products:[compact('ifs',12,10,240),compact('ifs-short',12,8,90,6),compact('aifs',6,4,360),compact('aifs-ens-control',6,5,360)]},
  {workflow:'gfs-data.yml',products:[compact('gfs',6,5,240)]},
  {workflow:'ruc-live.yml',products:[{id:'icon-d2-ruc',path:'generated-live-ruc/index.json',cadence:1,lag:1,analysis:true}]},

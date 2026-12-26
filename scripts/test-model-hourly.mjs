@@ -128,3 +128,27 @@ assert.equal(result.result.find(x=>x.target==='ifs-de').state,'running');
 assert.deepEqual(dispatched,[{workflow:'native-maps.yml',inputs:{product:'icon-eu',products:'["icon-eu","icon-eu-de"]'}}]);
 assert.deepEqual(jobReads,[run20.id,queued20.id]);
 console.log('PASS actual scheduled pending IFS-DE matrix: unrelated EU lanes free, missing/duplicate/unplanned job lists fail closed');
+
+// Real 26 Dec 23:02 coordinator dispatched hourly ICON surface, then skipped
+// the independent point product as awaiting_upstream. The upstream jobs
+// completed, but no follow-up workflow was created and 21Z point tiles were
+// still 18Z at 23:45. Native points select and validate DWD source directly,
+// and the previous-manifest guard prevents a later workflow_run from
+// rebuilding the same complete generation. Never block a free point lane
+// due to a separate hourly surface job.
+missing=new Set(['main/data/icon-d2-hourly.meta.json','generated-points-icon-d2/point-index.json']);dispatched=[];
+result=await coordinate({...opts,history:async()=>[]});
+assert.deepEqual(dispatched,[{workflow:'icon-hourly.yml',inputs:{}},{workflow:'native-points.yml',inputs:{}}]);
+assert.equal(result.result.find(x=>x.workflow==='native-points.yml').state,'dispatched');
+dispatched=[];
+result=await coordinate({...opts,history:async workflow=>workflow==='icon-hourly.yml'?[{id:52022044304,status:'in_progress',event:'workflow_dispatch'}]:[]});
+assert.deepEqual(dispatched,[{workflow:'native-points.yml',inputs:{}}]);
+dispatched=[];
+result=await coordinate({...opts,history:async workflow=>workflow==='native-points.yml'?[{id:52008217297,status:'queued',event:'schedule'}]:[]});
+assert.deepEqual(dispatched,[{workflow:'icon-hourly.yml',inputs:{}}]);
+assert.equal(result.result.find(x=>x.workflow==='native-points.yml').state,'running');
+dispatched=[];
+missing=new Set(['main/data/icon-d2-hourly.meta.json']);
+result=await coordinate({...opts,history:async()=>[]});
+assert.deepEqual(dispatched,[{workflow:'icon-hourly.yml',inputs:{}}]);
+console.log('PASS independent ICON point lane recovers regardless of upstream dispatch, active points and already-published points remain untouched');
