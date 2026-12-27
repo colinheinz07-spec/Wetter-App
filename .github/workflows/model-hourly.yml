@@ -8,13 +8,13 @@ on:
         required: true
         type: string
       mode:
-        description: 'Mandatory hourly or narrow native IFS source check'
+        description: 'Mandatory hourly or targeted IFS source recovery'
         required: false
         type: choice
         default: hourly
         options: [hourly, source_probe]
       probe_products:
-        description: 'JSON list of targeted native short IFS products, source mode only'
+        description: 'JSON list of targeted native IFS products, source mode only'
         required: false
         type: string
         default: '[]'
