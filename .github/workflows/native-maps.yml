@@ -31,7 +31,7 @@ on:
     branches: [main]
     paths: ['.github/native-map-refresh.json']
   pull_request:
-    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-ifs-fallback-producer.py', 'scripts/test-ifs-fallback-workflow.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', 'scripts/build-warning-bundle.py', 'scripts/test-warning-bundle.py', 'scripts/backfill-warning-bundle.py', 'scripts/test-backfill-warning-bundle.py', '.github/native-map-refresh.json']
+    paths: ['.github/workflows/native-maps.yml','scripts/ingest-native-maps.py','scripts/severe-indices.py','scripts/native-point.py','scripts/ingest-icon.py','scripts/test-regional-icon-transport.py','scripts/icon-v1.py','scripts/ingest-gfs.py','scripts/ingest-ifs.py', 'scripts/test-ifs-fallback-producer.py', 'scripts/test-ifs-fallback-workflow.py', 'scripts/test-native-map-freshness.py', 'scripts/test-gfs-de-extended-points.py', 'scripts/test-native-gfs-schedule.py', 'scripts/check-native-snapshot-size.py', 'scripts/build-warning-bundle.py', 'scripts/test-warning-bundle.py', 'scripts/backfill-warning-bundle.py', 'scripts/test-backfill-warning-bundle.py', '.github/native-map-refresh.json']
   schedule:
     - cron: '25 1,7,13,19 * * *'
     # Native IFS (0.1°) arrives about two hours after the compact 0.25° tier.
@@ -142,6 +142,12 @@ jobs:
           python-version: '3.12'
       - run: pip install 'eccodes>=2.42' numpy 'scipy>=1.13'
         if: ${{ !matrix.bundleOnly }}
+      - name: Install regional ICON-EU connection transport
+        if: matrix.model == 'icon-eu' && matrix.suffix == '-de' && !matrix.bundleOnly
+        run: pip install 'requests>=2.32,<3'
+      - name: Verify regional ICON-EU source transport
+        if: github.event_name == 'pull_request' && matrix.model == 'icon-eu' && matrix.suffix == '-de'
+        run: python scripts/test-regional-icon-transport.py
       - name: Verify optional warning transport
         if: github.event_name == 'pull_request' && matrix.model == 'gfs' && matrix.suffix == '-de'
         run: |

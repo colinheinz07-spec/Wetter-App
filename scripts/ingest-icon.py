@@ -7,6 +7,9 @@ import argparse
 import base64
 import bz2
 import concurrent.futures
+import contextlib
+import threading
+import email.utils
 import datetime as dt
 import json
 import os
@@ -133,8 +136,8 @@ def make_sampler(model, stamp, x, y):
     return V1['Grid'](download,model,stamp,x,y)
 
 
-def sample_field(sampler, url, stamp, hour, variable, interval=None, *, level=None):
-    return sampler.sample(download(url),stamp,hour,interval,
+def sample_field(sampler, url, stamp, hour, variable, interval=None, *, level=None, downloader=None):
+    return sampler.sample((downloader or download)(url),stamp,hour,interval,
                           wind=variable in ('u','v','u_10m','v_10m'),
                           accumulated=variable in ('tot_prec','snow_gsp','snow_con'),level=level)
 
@@ -203,7 +206,63 @@ def pack(values, scale):
     return base64.b64encode(encoded.tobytes()).decode("ascii")
 
 
+class RegionalFieldTransport:
+    """One bounded four-worker session pool for regional native ICON-EU fields.
+
+    One connection session per worker; no concurrent use of a Session. Source
+    inventories, validation, decoded geometry, field coverage and output schema
+    are unchanged. No adapter retries beyond the existing three attempts.
+    """
+    def __init__(self):
+        import requests
+        self.requests=requests
+        self.local=threading.local()
+        self.sessions=[]
+        self.lock=threading.Lock()
+        self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    def __enter__(self):return self
+    def __exit__(self,*args):
+        try:self.pool.shutdown(wait=True)
+        finally:
+            for session in self.sessions:session.close()
+    def get(self,url):
+        if not hasattr(self.local,'session'):
+            session=self.requests.Session()
+            with self.lock:self.sessions.append(session)
+            self.local.session=session
+        session=self.local.session
+        for attempt in range(3):
+            try:
+                # Match original compressed GRIB payload bytes, not a
+                # transparent HTTP content-encoding transformation.
+                with session.get(url,timeout=45,headers={'User-Agent':'WetterApp-Prototype/1.0','Accept-Encoding':'identity'}) as r:
+                    if r.status_code!=200:
+                        raise urllib.error.HTTPError(url,r.status_code,r.reason,r.headers,None)
+                    return r.content
+            except (self.requests.RequestException,urllib.error.HTTPError) as exc:
+                delay=2*(attempt+1)
+                if isinstance(exc,urllib.error.HTTPError):
+                    if exc.code not in (408,429,500,502,503,504):raise
+                    retry=exc.headers.get('Retry-After') if exc.headers else None
+                    if retry:
+                        try:
+                            seconds=float(retry)
+                        except ValueError:
+                            try:seconds=(email.utils.parsedate_to_datetime(retry)-dt.datetime.now(dt.timezone.utc)).total_seconds()
+                            except (ValueError,TypeError):raise exc
+                        if not np.isfinite(seconds) or seconds>45:raise exc
+                        delay=max(delay,seconds)
+                if attempt==2:raise
+                time.sleep(delay)
+
 def model_data(model,selected=None,native=False,sink=None,core_hours=None):
+    if model=='icon-eu' and native and MODELS[model]['bounds'][0]>0:
+        with RegionalFieldTransport() as transport:
+            return _model_data(model,selected,native,sink,core_hours,transport)
+    return _model_data(model,selected,native,sink,core_hours)
+
+
+def _model_data(model,selected=None,native=False,sink=None,core_hours=None,transport=None):
     cfg=MODELS[model]; hours=cfg["hours"]; x,y=target_grid(cfg)
     stamp,offers=selected or choose_run(model,hours)
     if native:
@@ -211,7 +270,10 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
     sampler=make_sampler(model,stamp,x,y)
     grid=dict(west=float(x[0]),south=float(y[0]),step=float(x[1]-x[0]) if native else cfg['delta'],nx=len(x),ny=len(y),scale=.1,missing=-32768)
     def read(url,hh,variable,interval=None,*,level=None):
+        if transport:return sample_field(sampler,url,stamp,hh,variable,interval,level=level,downloader=transport.get)
         return sample_field(sampler,url,stamp,hh,variable,interval,level=level)
+    def field_pool():
+        return contextlib.nullcontext(transport.pool) if transport else concurrent.futures.ThreadPoolExecutor(max_workers=4)
     # More low-level pressure surfaces are essential for AGL wind/parcel
     # profiles. Keep the large legacy European snapshot within its size cap.
     detailed=native and (model=='icon-d2' or cfg['bounds'][0]>0)
@@ -225,7 +287,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
     if native:
         try:
             url=listing(model,stamp,'hsurf').get((stamp,0))
-            if url:orog=read(url,0,'hsurf')
+            if url:orog=transport.pool.submit(read,url,0,'hsurf').result() if transport else read(url,0,'hsurf')
         except Exception as exc:print(f'Optional {model} model terrain: {exc}',flush=True)
     def optional_listing(v):
         try: return v,listing(model,stamp,v)
@@ -246,7 +308,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
         def get(variable):
             if not core and (stamp,hour) not in offers[variable]:return variable,None
             return variable,read(offers[variable][stamp,hour],hour,variable)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with field_pool() as pool:
             fields=dict(pool.map(get,VARIABLES))
         temp=fields["t_2m"]-273.15 if fields['t_2m'] is not None else None
         dew=fields["td_2m"]-273.15 if fields['td_2m'] is not None else None
@@ -271,7 +333,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
                 return key,pack(values*factor+offset,scale)
             except Exception as exc:
                 print(f"Optional {model} {variable} +{hour}: {exc}",flush=True);return None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with field_pool() as pool:
             for result in pool.map(extra_field,extras):
                 if result:frames[str(hour)][result[0]]=result[1]
         def pressure_field(entry):
@@ -284,7 +346,7 @@ def model_data(model,selected=None,native=False,sink=None,core_hours=None):
                 return key,values*factor+offset
             except Exception as exc:
                 print(f"Optional pressure {model} {variable} {level} +{hour}: {exc}",flush=True);return None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with field_pool() as pool:
             pressure=dict(r for r in pool.map(pressure_field,[(v,l,s) for v,levels in pressure_specs.items() for l,s in levels.items()]) if r)
         if 'u300' in pressure and 'v300' in pressure:
             pressure['jet']=np.hypot(pressure['u300'],pressure['v300'])
