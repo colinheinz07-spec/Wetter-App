@@ -32,3 +32,13 @@ with tempfile.TemporaryDirectory() as out:
     assert v1[l1.index(799500)]==-10 and v2[l2.index(800500)]==30
     assert t1['run']==run and t2['generated']==gen
 print('PASS: native source cells, border halo, genuine zero, missing values, units and completed gust interval')
+
+# DWD native 27 Dec 00Z..04Z +0 VMAX contained 525072 finite zeros on
+# each cycle while preceding-run completed hourly maxima were positive.
+assert m['gust_field'](np.zeros(4),np.array([0,18,14.4,0]),0) is None
+mixed=m['gust_field'](np.array([0,0,5,7]),np.array([0,18,14.4,0]),0)
+assert mixed[0]==0 and np.isnan(mixed[1]) and mixed[2]==18 and np.isclose(mixed[3],25.2)
+assert np.allclose(m['gust_field'](np.array([0,4,7,1]),np.array([10,30,40,0]),1),[0,14.4,25.2,3.6])
+assert m['gust_field'](np.array([np.nan,-1,100,100]),np.zeros(4),0) is None
+assert np.array_equal(m['gust_field'](np.zeros(4),np.zeros(4),0),np.zeros(4))
+print('PASS: exact existing mobile +0 placeholder guard; previous 60-minute maxima retain interval; valid genuine zeros and missing values stay distinct')
