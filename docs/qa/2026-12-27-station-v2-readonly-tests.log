@@ -1,0 +1,6 @@
+PASS: runner, producer and scorer compilation; no write
+PASS: narrow documented legacy 404 status, no auth/network/schema/hash bypass
+PASS: independent durable Dec 27 real-data subset; identical numerical scores and unavailable fields
+PASS: aggregate old missing-only=>3, mixed failure=>nonzero, new exact pinned missing=>nonzero
+PASS: narrow documented legacy 404 status, no auth/network/schema/hash bypass
+PASS: independent durable Dec 27 real-data subset; identical numerical scores and unavailable fields

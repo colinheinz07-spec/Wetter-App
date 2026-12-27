@@ -1,0 +1,30 @@
+# QA-Leserreparatur – ausschließlich Draft, keine produktive Änderung
+
+Basis `Wetter-App` main `545a35e272b47b4d1f64244c93dcd72802ca855c`. Diff `station-qa-reader-draft.patch` (SHA256 `371a64403042d986504b4e961f2c2ac18a2814b4df023cb62220332cdc3ebb32`), apply-check lokal grün. Getrennte lokale Draft-Dateien in `draft-station/`. Code scope: `scripts/run-station-forecast-qa.py`, `scripts/test-score-qa-station-forecasts.py`, `.github/workflows/station-forecast-qa.yml` (ergänzter Trigger auf Producer-Contract). Keine Änderungen an Forecast, Warnschwellen, Radar, Publisher, Scorer-Metrik oder bestehender Infrastruktur. Kein GitHub-Schreibvorgang, Merge, Dispatch oder Release.
+
+Bewiesener Fehler: Run52153481367 18:36:20Z, Test PASS, Live-Scoring fail am alten 524288B (512KiB) Transportlimit. Tatsächlich erzeugtes ICON-D2 Archiv 020c44f0… 549550B komprimiert, 3311509B dekodiert, 92 Läufe/17 Zielstationen, jüngster 27.12 15Z erfasst17:09Z, ältester 13.12 21Z, SHA256 2f3d1b5f709081aaa06f4b3f7d251237fc71cb046111bee2c052b52db68b3069. Kein Hinweis auf malformed data, stattdessen Vertrag Producer: max 2097152B gzip, max33554432B decoded, 14 Tage, max112 snapshots. Draft bezieht Limits direkt aus Producer; Download maxBound+1, gzip magic, vorhandene bounded streaming decompression mit explizitem Contract-Abgleich, strikte v1 Schema-/Felder-/Stationsidentität, retention/count und normalisierte Run/Generation-Dedupe; pinned branch commit + `point-index.json` SHA256, run/generated/model exact compare bleiben. Observation compressed cap weiter3MiB. Keine Limit-Erhöhung über Producer, kein unbeschränktes Lesen, kein Weglassen von Qualitätsprüfungen. Neu expliziter `qaStatus`/per-field `fieldEvidence` und nonzero bei unvollständiger Live-Evidenz, getrennt von tatsächlichem Prognosegüte-Ergebnis. 
+
+## Reale gepinnte Prüfung (asOf 19:33:51Z)
+
+| Echte immutable Quelle | Komprimiert / dekodiert | Läufe | SHA256 gzip |
+|---|---:|---:|---|
+| `Wetter-App/407cfe2543b5bffa1c838cdf5a36bf51fe2bc48c/qa-station-forecasts.json.gz` | 555490 / 3345618 | 93 | b41264df1882093809b979ff45b040b2c4662c7ceeaf3241316196e3374348d4 |
+| `Wetter-App/95973886e0801f0620b8f57f94affc92986f2c8d/qa-station-forecasts.json.gz` | 537132 / 3227307 | 86 | 4d91101dad83607753000fa271ff5471eeb3b62cef2768b98983230381d36f0f |
+| `Wetter-App-Mobile/78c05790dfe0def343dc8a047d04943d7bd9e174/surface-observations.json.gz` | 948969 / 5904335 | 18332 Beobachtungsrows; 2m marker | 6f5a39d0c3697f8c3afe8bdffee47461bf65dbb59d03f90601e8ad7bb77d6976 |
+
+Index D2 `02f14e5e803b5610ffe0eef2c5a90980c2712cd4cce791372546ce26674c7ba2` (18Z run, generated19:03, capture19:28, asOf age5631s). Index EU `0ac2d62c0d0248bcb572243255cd973431a6e91f5ad57836d26e462357b9cb97` (15Z run, generated18:03, capture18:14, asOf age16431s). Obs generation19:31:03Z, age168s. Both exact point-index and archive identity agree, run-age gates satisfied. 17 fixed sites each; 212 selected site-times, 200 with >=1 pair; excluded leads explicitly retained in `samples/pinned-score.json`. Native point models comparison, NOT displayed fused app forecast nor live common IST analysis.
+
+| Field | D2 | EU |
+|---|---|---|
+| T2m | 176 pairs / MAE0.799°C / Bias +0.117 / max abs6.8 | 176 / MAE0.941 / Bias +0.077 / max4.5 |
+| Snowdepth | 147 pairs / MAE2.574cm / Bias -2.574 / max30.4 | 147 / MAE2.964cm / Bias -2.822 / max34.7 |
+| Visibility | n=0: not scored | n=0: not scored |
+| Frost (within temp sample) | 18 observed, 4 detected, 14 missed, 1 false alarm | 18 observed, 2 detected, 16 missed, 4 false alarms |
+
+Pinned replay `replay-station-pins.py` validates input hashes, simulates **only** the immutable reference transport with saved exact bytes, calls the real bounded fetch/validate/score and asserts exact sample metrics. Output `real-replay-test.log` and `samples/pinned-score.json`. `qaStatus=scored-partial-fields`, no visibility evidence, not successful total QA and not a publish recommendation. Forecast science unchanged. Current source data were actually fetched read-only; offline re-run is reproducible and is not a new live cycle.
+
+`unit-test.log`: original exact fixture+all unchanged existing matching/lead/units/location controls passed; new cap regression 549550B/2MiB accepted, >2MiB rejected; >32MiB decoded gzip bounded rejection, truncated gzip rejection, empty/malformed/dedup/oversized-count archive rejection, stale/no-pairs/partial status controls. `git apply --check` passes against exact selected data files.
+
+## Old benchmark and CI acceptance
+
+The existing immutable Dec3 benchmark requires D2 `c1a884bae8ee7412f15561c9187b8a52410c9d9f` and EU `ff2e3060d45462a9c71d4bdfdf7015e0c8310459`: both raw archive **and** point-index URLs returned HTTP404 during read-only retrieval; old observation `4af1b20d27ef0ec2d2a1c743a4d1ce002661b7db` remains HTTP200. Existing full integration assertions (42 pairs each, MAE1.443/1.310) were not rerun and must not be changed, replayed with substitute data or marked passed. Original small local fixture test is separate and passed. Preserve old benchmark by locating explicitly authorized original bytes or existing immutable evidence artifact, verify exact hashes/ref metadata and pin read-only static fixture in an appropriate existing storage/repository only if data rights and owner access allow. No synthetic replacement. If unavailable, keep explicit `unscored-input-or-scoring-failure` and original hard CI gate (do not skip silently). The current real-pin replay is a **separate** new check to make repeatable with hash-pinned exact bytes in authorized durable storage, with same read limits and no live source drift. New check fails closed if immutable bytes/hash absent; do not make current path pass based on old benchmark or vice versa. Current draft does not alter original PR benchmark workflow semantics. No merge/deploy until historical blocker resolved or reviewed policy separately establishes explicit unavailable status without claiming that benchmark passed, and all required controls/production run evidenced. Keep existing private owner-delivered report for QA; no published user-private quality dashboard.
