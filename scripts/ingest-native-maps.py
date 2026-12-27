@@ -137,19 +137,24 @@ def ecmwf_native_index_source(get, url):
     mirrors=('https://storage.googleapis.com/ecmwf-open-data/',
              'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/')
     transient=(408,500,502,503,504)
-    for position, base in enumerate((url, *(host+suffix for host in mirrors))):
+    unavailable=[]; missing=[]
+    for base in (url, *(host+suffix for host in mirrors)):
         try:
             return base, get(base+'.index')
         except urllib.error.HTTPError as error:
-            # Do not bypass an explicit limit or auth failure. A missing primary
-            # run remains missing; replication lag on a mirror can try the next.
-            if position==len(mirrors) or error.code not in (
-                transient+((404,) if position else ())
-            ):
+            # Official mirrors may publish earlier, but never bypass an
+            # explicit rate limit, access denial or Retry-After instruction.
+            if (error.headers and error.headers.get('Retry-After')) or error.code not in (404,)+transient:
                 raise
-        except (OSError,http.client.IncompleteRead):
-            if position==len(mirrors):
-                raise
+            (missing if error.code==404 else unavailable).append(error)
+        except (OSError,http.client.IncompleteRead) as error:
+            unavailable.append(error)
+    if unavailable:
+        # Only index acquisition failed here, before any candidate is decoded.
+        # Exit 75 permits the existing independent 0.25-degree inventory check;
+        # no guessed data and no bypass of a blocked HTTP response above.
+        raise IFSCyclePending('0.1 degree IFS index not verifiable on official sources; fallback may be checked') from unavailable[-1]
+    raise missing[-1]
 
 
 def ecmwf_high_index(api,run,h):

@@ -114,8 +114,20 @@ async function probeIFSInventory({run,lead,resolution,read,short}){
  const base='https://data.ecmwf.int/forecasts/'+day+'/'+hh+'z/ifs/'+(resolution===.1?'0p1':'0p25')+'/oper/'+stamp+'0000-';
  const checks=[lead,0].flatMap(h=>(resolution===.1?['-sfc','-pl']:['']).map(s=>({h,s,url:base+h+'h-oper-fc'+s+'.index'})));
  for(const {h,s,url} of checks){
-  let r;try{r=await read(url)}catch{return 'unknown'}
-  if(r.status===404)return 'pending';if(!r.ok)return 'unknown';
+  // The exact same ECMWF product can arrive at official mirrors before the
+  // primary. Never bypass explicit access/rate limits or Retry-After.
+  const suffix=url.slice('https://data.ecmwf.int/forecasts/'.length);
+  const origins=[url,'https://storage.googleapis.com/ecmwf-open-data/'+suffix,'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'+suffix];
+  let r,missing=0,transient=0;
+  for(const origin of origins){
+   try{r=await read(origin);}catch{transient++;continue;}
+   if(r.ok)break;
+   if(r.retryAfter||r.headers?.get?.('Retry-After')||[401,403,429].includes(r.status))return 'blocked';
+   if(r.status===404){missing++;continue;}
+   if([408,500,502,503,504].includes(r.status)){transient++;continue;}
+   return 'unknown';
+  }
+  if(!r?.ok){if(missing===origins.length)return 'pending';if(missing>0&&missing+transient===origins.length)return 'unavailable';return 'unknown';}
   let rows;try{rows=(await r.text()).trim().split(/\r?\n/).map(x=>JSON.parse(x));}catch{return 'unknown'}
   if(!rows.length||rows.some(x=>!Number.isInteger(x._offset)||x._offset<0||!Number.isInteger(x._length)||x._length<=0))return 'unknown';
   if(s==='-pl'){if(!rows.some(x=>x.levtype==='pl'))return 'pending';}
@@ -131,8 +143,10 @@ export async function planIFSNativeReadiness({id,rows,products,now,probe,read}){
  const check=async resolution=>{try{return await probe({run:cycle,lead,resolution})}catch{return 'unknown'}};
  const nativeResult=await check(.1);
  if(nativeResult==='ready')return {due:true,reason:'native_ready'};
- if(nativeResult!=='pending')return {due,reason:'native_unknown'};
+ if(nativeResult==='blocked')return {due:false,reason:'source_blocked'};
+ if(!['pending','unavailable'].includes(nativeResult))return {due,reason:'native_unknown'};
  const coarseResult=await check(.25);
+ if(coarseResult==='blocked')return {due:false,reason:'source_blocked'};
  if(coarseResult==='pending')return {due:false,reason:'source_pending'};
  if(coarseResult!=='ready')return {due,reason:'fallback_unknown'};
  const branch='ifs-fallback'+(regional?'-de':''),paths=regional?['index.json']:['index.json','point-index.json'];
@@ -157,8 +171,9 @@ export async function planIFSShortReadiness({id,rows,products,now,probe,read,nat
  const check=async(resolution,lead)=>{try{return await probe({run:cycle,lead,resolution})}catch{return 'unknown'}};
  const nativeResult=await check(.1,nativeLead?nativeLead+stride:90);
  if(nativeResult==='ready')return {due:true,reason:'native_ready'};
+ if(nativeResult==='blocked')return {due:false,reason:'source_blocked'};
  if(nativeOnly)return {due:false,reason:nativeResult==='pending'?'source_pending':'native_unknown'};
- if(nativeResult!=='pending')return {due,reason:'native_unknown'};
+ if(!['pending','unavailable'].includes(nativeResult))return {due,reason:'native_unknown'};
  const branch='ifs-short-fallback'+(regional?'-de':''),paths=regional?['index.json']:['index.json','point-index.json'];
  let coarseLead=0,generated=null;
  for(const path of paths){
@@ -170,6 +185,7 @@ export async function planIFSShortReadiness({id,rows,products,now,probe,read,nat
  if(best===terminal)return {due:false,reason:'fallback_already_published'};
  const coarseResult=await check(.25,best?best+stride:90);
  if(coarseResult==='ready')return {due:true,reason:'fallback_ready'};
+ if(coarseResult==='blocked')return {due:false,reason:'source_blocked'};
  if(coarseResult==='pending')return {due:false,reason:'source_pending'};
  return {due,reason:'fallback_unknown'};
 }
@@ -257,7 +273,7 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
   const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'),plan=plans.get(id);
   if(plan){
    log({kind:id.startsWith('ifs-short')?'ifs-short-source-readiness':'ifs-source-readiness',product:id,...plan});
-   if(plan.due&&(!early||['native_ready','fallback_ready'].includes(plan.reason)))stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,(early?['source_pending','native_unknown','fallback_unknown','fallback_manifest_unknown','fallback_already_published','manifest_due']:['source_pending','fallback_already_published']).includes(plan.reason)?plan.reason:'already_current');
+   if(plan.due&&(!early||['native_ready','fallback_ready'].includes(plan.reason)))stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,(early?['source_pending','source_blocked','native_unknown','fallback_unknown','fallback_manifest_unknown','fallback_already_published','manifest_due']:['source_pending','source_blocked','fallback_already_published']).includes(plan.reason)?plan.reason:'already_current');
   }else if(early){
    const ps=nativeGroups.filter(p=>p.id===id),states=ps.map(p=>rows.get(p.path)?.state);
    if(states.every(s=>s==='current')){add('native-maps.yml',id,'already_current');continue;}
@@ -313,7 +329,7 @@ async function main(){
   if(!r.ok)throw Error('GitHub API '+r.status);return r.status===204?null:r.json();
  };
  const indexReads=new Map();
- const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
+ const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,retryAfter:r.headers.get('Retry-After'),text:async()=>body};})());return indexReads.get(url);};
  const result=await coordinate({slot,now:Date.now(),repairBundles:true,sourceProbe,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
   probeNative:opts=>probeNativeSentinels({...opts,head:url=>fetch(url,{method:'HEAD',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})}),

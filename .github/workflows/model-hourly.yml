@@ -19,7 +19,7 @@ on:
         type: string
         default: '[]'
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -35,6 +35,8 @@ jobs:
       - run: node scripts/test-ifs-fallback-coordinator.mjs
       - run: node scripts/test-ifs-source-early.mjs
       - run: node scripts/test-native-source-early.mjs
+      - run: node scripts/test-ifs-official-mirrors.mjs
+      - run: python scripts/test-ifs-official-mirrors.py
       - run: python scripts/test-native-gfs-schedule.py
   coordinate:
     needs: verify
