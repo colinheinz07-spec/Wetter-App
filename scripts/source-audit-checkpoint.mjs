@@ -10,7 +10,7 @@ const id=x=>Number.isSafeInteger(x)&&x>0;
 const keys=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join('|')===[...k].sort().join('|');
 export const auditArtifactName=(seq,run)=>{if(!Number.isInteger(seq)||seq<1||seq>3||!id(run))throw Error('invalid audit name');return AUDIT_SCHEMA+'-'+seq+'-'+run;};
 export function auditContext({slot,now,runId,head,sequence,priorRunId,priorEnvelope}={}){
- if(!slotTime(slot)||!time(now)||now<slot||now-slot>=T||[0,55].includes(new Date(slot).getUTCMinutes())||!id(runId)||!sha.test(head||'')||!Number.isInteger(sequence)||sequence<1||sequence>3)return {state:'invalid_or_expired_audit'};
+ if(!slotTime(slot)||!time(now)||now<slot||now-slot>=T||new Date(slot).getUTCMinutes()!==sequence*5||!id(runId)||!sha.test(head||'')||!Number.isInteger(sequence)||sequence<1||sequence>3)return {state:'invalid_or_expired_audit'};
  if(sequence===1){
   if(priorRunId!=null||priorEnvelope!=null)return {state:'invalid_bootstrap'};
   return {state:'audit_bootstrap',slot,runId,head,sequence,priorRunId:null,cooldown:{DWD:null,ECMWF:null,NOAA:null},progress:[],reservationAuthority:false};
@@ -21,7 +21,7 @@ export function auditContext({slot,now,runId,head,sequence,priorRunId,priorEnvel
  return {state:'audit_prior_verified_read_only',slot,runId,head,sequence,priorRunId,cooldown:p.cooldown,progress:p.progress.filter(x=>now-x.checkedAt<=H),reservationAuthority:false};
 }
 export function makeAuditCheckpoint(ctx,{now,cooldown={},progress}={}){
- if(!['audit_bootstrap','audit_prior_verified_read_only'].includes(ctx?.state)||ctx.reservationAuthority!==false||!id(ctx.runId)||!sha.test(ctx.head||'')||!Number.isInteger(ctx.sequence)||ctx.sequence<1||ctx.sequence>3||!keys(ctx.cooldown,providers)||providers.some(p=>ctx.cooldown[p]!==null&&!time(ctx.cooldown[p]))||!slotTime(ctx.slot)||!time(now)||now<ctx.slot||now-ctx.slot>=T||!Array.isArray(progress)||progress.length>PROGRESS_LIMITS.maxGroups||progress.some(x=>!validateProgress(x,now)||now-x.checkedAt>H)||new Set(progress.map(x=>x.group)).size!==progress.length||Object.keys(cooldown).some(k=>!providers.includes(k)||!time(cooldown[k])))return {state:'audit_checkpoint_invalid'};
+ if(!['audit_bootstrap','audit_prior_verified_read_only'].includes(ctx?.state)||ctx.reservationAuthority!==false||!id(ctx.runId)||!sha.test(ctx.head||'')||!Number.isInteger(ctx.sequence)||ctx.sequence<1||ctx.sequence>3||!keys(ctx.cooldown,providers)||providers.some(p=>ctx.cooldown[p]!==null&&!time(ctx.cooldown[p]))||!slotTime(ctx.slot)||new Date(ctx.slot).getUTCMinutes()!==ctx.sequence*5||!time(now)||now<ctx.slot||now-ctx.slot>=T||!Array.isArray(progress)||progress.length>PROGRESS_LIMITS.maxGroups||progress.some(x=>!validateProgress(x,now)||now-x.checkedAt>H)||new Set(progress.map(x=>x.group)).size!==progress.length||Object.keys(cooldown).some(k=>!providers.includes(k)||!time(cooldown[k])))return {state:'audit_checkpoint_invalid'};
  const q={schema:AUDIT_SCHEMA,scope:AUDIT_SCOPE,reservationAuthority:false,runId:ctx.runId,head:ctx.head,slot:ctx.slot,sequence:ctx.sequence,createdAt:now,cooldown:Object.fromEntries(providers.map(p=>[p,Math.max(ctx.cooldown[p]??0,cooldown[p]??0)||null])),progress};
  const bytes=JSON.stringify(q);
  return Buffer.byteLength(bytes)<=MAX?{state:'audit_checkpoint_serialized',bytes,byteLength:Buffer.byteLength(bytes),reservationAuthority:false}:{state:'audit_checkpoint_capacity_exceeded'};

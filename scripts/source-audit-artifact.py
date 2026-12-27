@@ -26,22 +26,27 @@ def context():
     check(inputs.get('mode')=='source_audit' and inputs.get('slot_utc')==raw and str(inputs.get('audit_sequence'))==seq and str(inputs.get('audit_prior_run_id',''))==p,'audit inputs mismatch')
     check(re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z',raw) and seq in ('1','2','3'),'invalid audit slot or sequence')
     slot=int(date(raw).timestamp()*1000);now=now_ms();head=os.environ.get('GITHUB_SHA','');run=int(os.environ['GITHUB_RUN_ID'])
-    check(slot%T==0 and 0<=now-slot<T and date(raw).minute not in (0,55) and re.fullmatch(r'[0-9a-f]{40}',head) and run>0,'expired/unsafe audit slot')
+    check(slot%T==0 and 0<=now-slot<T and date(raw).minute==int(seq)*5 and re.fullmatch(r'[0-9a-f]{40}',head) and run>0,'expired/unsafe audit slot')
     check((seq=='1' and p=='') or (seq!='1' and re.fullmatch(r'[1-9]\d{0,15}',p) and int(p)!=run),'invalid prior audit input')
     return slot,int(seq),int(p) if p else None,run,head,Path(os.environ['RUNNER_TEMP'])/'wetternah-source-audit'
 def audit_name(seq,run):return f'{SCHEMA}-{seq}-{run}'
 def verify_run(r,run,head,slot,*,prior):
     check(r.get('id')==run and r.get('workflow_id')==WF_ID and r.get('event')=='workflow_dispatch' and r.get('head_branch')==BRANCH and r.get('head_sha')==head and r.get('run_attempt')==1 and r.get('display_title')=='WetterNah model control source_audit '+slot_iso(slot),'audit workflow identity mismatch')
     check(r.get('repository',{}).get('id')==REPO_ID and r.get('head_repository',{}).get('id')==REPO_ID,'audit repository mismatch')
-    if prior:check(r.get('status')=='completed' and r.get('conclusion')=='success','prior audit not terminal successful')
+    started=int(date(r.get('run_started_at')).timestamp()*1000)
+    check(slot<=started<slot+T,'audit workflow started outside its slot')
+    if prior:
+        check(r.get('status')=='completed' and r.get('conclusion')=='success','prior audit not terminal successful')
+        finished=int(date(r.get('updated_at')).timestamp()*1000)
+        check(started<=finished<slot+T,'prior audit finished outside its slot')
     else:check(r.get('status')=='in_progress','current audit not in progress')
-def verify_metadata(rows,run,head,seq,now):
+def verify_metadata(rows,run,head,seq,slot,now):
     check(len(rows)==1,'prior audit must contain exactly one checkpoint')
     a=rows[0];w=a.get('workflow_run',{})
     check(a.get('name')==audit_name(seq,run) and type(a.get('id'))is int and a['id']>0 and w.get('id')==run and w.get('repository_id')==REPO_ID and w.get('head_repository_id')==REPO_ID and w.get('head_branch')==BRANCH and w.get('head_sha')==head,'prior audit artifact identity mismatch')
     check(a.get('expired') is False and type(a.get('size_in_bytes'))is int and 0<a['size_in_bytes']<=MAX_ARCHIVE,'expired or oversized audit artifact')
     created,expires=date(a.get('created_at')),date(a.get('expires_at'))
-    check(created.tzinfo and expires.tzinfo and created<=now<expires and 23*3600<=(expires-created).total_seconds()<=25*3600,'audit artifact expiry mismatch')
+    check(created.tzinfo and expires.tzinfo and created<=now<expires and slot<=int(created.timestamp()*1000)<slot+T and 23*3600<=(expires-created).total_seconds()<=25*3600,'audit artifact creation/expiry mismatch')
     normsha(a.get('digest'))
     return a
 def read_checkpoint(blob,a,run,head,seq,slot):
@@ -66,7 +71,7 @@ def main():
         print('audit bootstrap explicit; no prior checkpoint, no control authority; API read calls=2')
         return
     verify_run(api_json(token,'runs/'+str(prior)),prior,head,slot-T,prior=True)
-    a=verify_metadata(list_artifacts(token,prior),prior,head,seq-1,dt.datetime.now(dt.timezone.utc))
+    a=verify_metadata(list_artifacts(token,prior),prior,head,seq-1,slot-T,dt.datetime.now(dt.timezone.utc))
     body=read_checkpoint(download_archive(token,a['id']),a,prior,head,seq-1,slot-T)
     verified=now_ms();check(slot<=verified<slot+T,'audit expired during prior transport')
     env={'scope':'verified_audit_transport_only','priorRunId':prior,'artifactId':a['id'],'archiveDigest':normsha(a['digest']),'verifiedAt':verified,'body':body}
@@ -76,13 +81,13 @@ def main():
 def offline():
     slot=1798398300000;run=101;head='a'*40
     now=dt.datetime.fromtimestamp((slot+1000)/1000,dt.timezone.utc)
-    r={'id':run,'workflow_id':WF_ID,'event':'workflow_dispatch','head_branch':BRANCH,'head_sha':head,'run_attempt':1,'display_title':'WetterNah model control source_audit '+slot_iso(slot),'repository':{'id':REPO_ID},'head_repository':{'id':REPO_ID},'status':'completed','conclusion':'success'}
+    r={'id':run,'workflow_id':WF_ID,'event':'workflow_dispatch','head_branch':BRANCH,'head_sha':head,'run_attempt':1,'display_title':'WetterNah model control source_audit '+slot_iso(slot),'repository':{'id':REPO_ID},'head_repository':{'id':REPO_ID},'status':'completed','conclusion':'success','run_started_at':slot_iso(slot),'updated_at':slot_iso(slot+1000)}
     def bad(fn):
         try:fn()
         except Refuse:return
         raise AssertionError('unsafe audit transport accepted')
     verify_run(r,run,head,slot,prior=True)
-    for x in [{'head_sha':'b'*40},{'display_title':'WetterNah model control hourly '+slot_iso(slot)},{'status':'queued'},{'run_attempt':2},{'head_branch':'main'},{'workflow_id':1}]:bad(lambda:verify_run({**r,**x},run,head,slot,prior=True))
+    for x in [{'head_sha':'b'*40},{'display_title':'WetterNah model control hourly '+slot_iso(slot)},{'status':'queued'},{'run_attempt':2},{'head_branch':'main'},{'workflow_id':1},{'run_started_at':slot_iso(slot-T)},{'updated_at':slot_iso(slot+T)}]:bad(lambda:verify_run({**r,**x},run,head,slot,prior=True))
     v={'schema':SCHEMA,'scope':SCOPE,'reservationAuthority':False,'runId':run,'head':head,'slot':slot,'sequence':1,'createdAt':slot+1000,'cooldown':{'DWD':None,'ECMWF':None,'NOAA':None},'progress':[]}
     def zipped(data,filename='checkpoint.json'):
         buf=io.BytesIO()
@@ -90,9 +95,13 @@ def offline():
         return buf.getvalue()
     b=zipped(json.dumps(v).encode())
     a={'id':7,'name':audit_name(1,run),'workflow_run':{'id':run,'repository_id':REPO_ID,'head_repository_id':REPO_ID,'head_branch':BRANCH,'head_sha':head},'expired':False,'size_in_bytes':len(b),'created_at':now.isoformat(),'expires_at':(now+dt.timedelta(days=1)).isoformat(),'digest':'sha256:'+digest(b)}
-    assert verify_metadata([a],run,head,1,now)==a
+    assert verify_metadata([a],run,head,1,slot,now)==a
+    later=now+dt.timedelta(minutes=5)
+    assert verify_metadata([a],run,head,1,slot,later)==a
+    late={**a,'created_at':slot_iso(slot+T),'expires_at':slot_iso(slot+T+86400000)}
+    bad(lambda:verify_metadata([late],run,head,1,slot,later))
     assert json.loads(read_checkpoint(b,a,run,head,1,slot))==v
-    for rows in [[],[a,a],[{**a,'expired':True}],[{**a,'name':audit_name(2,run)}],[{**a,'expires_at':now.isoformat()}],[{**a,'workflow_run':{**a['workflow_run'],'id':999}}]]:bad(lambda:verify_metadata(rows,run,head,1,now))
+    for rows in [[],[a,a],[{**a,'expired':True}],[{**a,'name':audit_name(2,run)}],[{**a,'expires_at':now.isoformat()}],[{**a,'workflow_run':{**a['workflow_run'],'id':999}}],[{**a,'created_at':slot_iso(slot-T)}]]:bad(lambda:verify_metadata(rows,run,head,1,slot,now))
     bad(lambda:read_checkpoint(b+b'x',a,run,head,1,slot))
     bad(lambda:read_checkpoint(b,a,run,head,2,slot))
     for payload in [{**v,'scope':'production'},{**v,'reservationAuthority':True},{**v,'createdAt':slot+T},{**v,'head':'b'*40}]:
@@ -104,5 +113,10 @@ def offline():
 if __name__=='__main__':
     try:
         if sys.argv[1:] == ['offline']:offline()
+        elif sys.argv[1:] == ['guard']:
+            slot,seq,prior,run,head,folder=context()
+            age=now_ms()-slot
+            check(0<=age<T,'audit slot expired during guard')
+            print('audit slot guard OK; slot',slot_iso(slot),'age ms',age,'sequence',seq)
         else:main()
     except Refuse as e:sys.exit('FAIL closed audit transport: '+str(e))

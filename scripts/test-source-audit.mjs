@@ -31,7 +31,9 @@ for(const patch of [{head:'c'.repeat(40)},{slot:slot-T},{sequence:3},{reservatio
 }
 assert.equal(validateAuditEvent(e2,ev2,now+T,{...envelope(),archiveDigest:'bad'}).state,'audit_prior_unavailable');
 assert.equal(validateAuditEvent(e2,ev2,now+T,envelope(cp.bytes,now+2*T)).state,'audit_prior_unavailable');
-assert.equal(validateAuditEvent(env(slot+2*T,2,102,101),event(env(slot+2*T,2,102,101)),now+2*T,envelope(cp.bytes,now+2*T)).state,'audit_prior_invalid');
+assert.equal(validateAuditEvent(env(slot+2*T,2,102,101),event(env(slot+2*T,2,102,101)),now+2*T,envelope(cp.bytes,now+2*T)).state,'invalid_or_expired_audit');
+assert.equal(auditContext({slot:slot+T,now:now+T,runId:101,head,sequence:1}).state,'invalid_or_expired_audit');
+assert.equal(auditContext({slot:slot+9*T,now:now+9*T,runId:101,head,sequence:1}).state,'invalid_or_expired_audit');
 assert.equal(makeAuditCheckpoint(ctx2,{now:now+T,cooldown:{DWD:now+T},progress:[]}).state,'audit_checkpoint_serialized');
 const p=dryRunPlan(slot,{includeEPS:true}),base=dryRunPlan(slot),eps=epsAuditExpected(p.eps.candidateRun);
 assert.equal(base.dirs.length,30);assert.equal(p.dirs.length,50);assert.equal(p.groups.length,7);assert.equal(p.lanes.length,25);
