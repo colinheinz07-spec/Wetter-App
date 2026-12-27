@@ -19,7 +19,7 @@ on:
         type: string
         default: '[]'
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -28,6 +28,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - run: node scripts/test-model-publication-read.mjs
@@ -41,6 +44,51 @@ jobs:
       - run: node scripts/test-ifs-official-mirrors.mjs
       - run: python scripts/test-ifs-official-mirrors.py
       - run: python scripts/test-native-gfs-schedule.py
+      # One approved, exact PR synchronize only; never hourly or source mode.
+      - name: Confirm one-off authenticated prior-run artifact state
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: |
+          python scripts/test-source-artifact-pr.py offline
+          python scripts/test-source-artifact-pr.py preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Prepare tiny test-only artifact bodies
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: node scripts/test-source-artifact-pr.mjs prepare
+      - name: Upload immutable test intent (one day)
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        id: test-intent
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1, official Node 24
+        with:
+          name: wetternah-model-control-test-intent-v1
+          path: ${{ runner.temp }}/wetternah-artifact-proof/intent.json
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+          archive: true
+      - name: Upload immutable test result (one day)
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        id: test-result
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1, official Node 24
+        with:
+          name: wetternah-model-control-test-result-v1
+          path: ${{ runner.temp }}/wetternah-artifact-proof/result.json
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+          archive: true
+      - name: Verify actual authenticated artifact archive bytes and expiry
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: python scripts/test-source-artifact-pr.py verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTENT_ARTIFACT_ID: ${{ steps.test-intent.outputs.artifact-id }}
+          INTENT_ARTIFACT_DIGEST: ${{ steps.test-intent.outputs.artifact-digest }}
+          RESULT_ARTIFACT_ID: ${{ steps.test-result.outputs.artifact-id }}
+          RESULT_ARTIFACT_DIGEST: ${{ steps.test-result.outputs.artifact-digest }}
+      - name: Replay downloaded synthetic state with real artifact bytes
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: node scripts/test-source-artifact-pr.mjs verify
   coordinate:
     needs: verify
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
