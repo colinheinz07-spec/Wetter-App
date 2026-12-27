@@ -8,18 +8,29 @@ on:
         required: true
         type: string
       mode:
-        description: 'Mandatory hourly or targeted native-model source recovery'
+        description: 'Mandatory hourly, targeted native-model recovery, or explicit draft read-only metadata/audit measurement'
         required: false
         type: choice
         default: hourly
-        options: [hourly, source_probe]
+        options: [hourly, source_probe, dry_run, source_audit]
       probe_products:
         description: 'JSON list of targeted native model products, source mode only'
         required: false
         type: string
         default: '[]'
+      audit_sequence:
+        description: 'Draft source audit sequence (1 = :05 bootstrap, 2 = :10, 3 = :15 UTC only)'
+        required: false
+        type: choice
+        default: '1'
+        options: ['1', '2', '3']
+      audit_prior_run_id:
+        description: 'Exact preceding successful audit workflow run ID; empty for first slot'
+        required: false
+        type: string
+        default: ''
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/source-progress-ledger.mjs','scripts/source-dry-run.mjs','scripts/test-source-dry-run.mjs','scripts/source-http-metadata.mjs','scripts/model-readonly-dry-run.mjs','scripts/test-source-http-metadata.mjs','scripts/source-audit-checkpoint.mjs','scripts/source-audit-artifact.py','scripts/model-source-audit.mjs','scripts/test-source-audit.mjs','scripts/test-source-audit-workflow.py','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -28,9 +39,46 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # GitHub defaults to 360 min. Bound only the draft audit job's execution.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && 4 || 360 }}
+    permissions:
+      contents: read
+      actions: read
     steps:
+      # Reject a queued/missed audit before spending time in checkout.
+      - name: Reject expired or non-draft source audit before checkout
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit'
+        run: |
+          python - <<'PY'
+          import datetime as dt, json, os, re, time
+          def valid(env,event,now):
+              repo='colinheinz07-spec/Wetter-App'
+              branch='refs/heads/dot/source-control-inventory-state-contract-20261227'
+              raw=env.get('MODEL_SLOT_UTC','')
+              seq=env.get('AUDIT_SEQUENCE','')
+              prior=env.get('AUDIT_PRIOR_RUN_ID','')
+              i=event.get('inputs',{})
+              if not (env.get('GITHUB_REPOSITORY')==repo and env.get('GITHUB_REF')==branch and env.get('GITHUB_WORKFLOW_REF')==repo+'/.github/workflows/model-hourly.yml@'+branch and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT')=='1' and env.get('MODEL_MODE')=='source_audit' and i.get('mode')=='source_audit' and i.get('slot_utc')==raw and str(i.get('audit_sequence'))==seq and str(i.get('audit_prior_run_id',''))==prior and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z',raw) and seq in ('1','2','3') and ((seq=='1' and prior=='') or (seq!='1' and re.fullmatch(r'[1-9]\d{0,15}',prior)))):
+                  return False
+              try: d=dt.datetime.fromisoformat(raw.replace('Z','+00:00'))
+              except ValueError: return False
+              slot=int(d.timestamp()*1000)
+              return slot%300000==0 and 0<=now-slot<300000 and d.minute==int(seq)*5
+          if __name__=='__main__':
+              with open(os.environ['GITHUB_EVENT_PATH']) as f: event=json.load(f)
+              if not valid(os.environ,event,int(time.time()*1000)):raise SystemExit('FAIL closed: expired or invalid draft source audit before checkout')
+              print('audit slot valid before checkout')
+          PY
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
       - uses: actions/checkout@v4
       - run: node scripts/test-model-publication-read.mjs
+      - run: node scripts/test-model-source-control-contract.mjs
+      - run: node scripts/test-dwd-source-metadata.mjs
+      - run: node scripts/test-paired-source-metadata.mjs
       - run: node scripts/test-model-hourly.mjs
       - run: node scripts/test-ifs-fallback-coordinator.mjs
       - run: node scripts/test-ifs-source-early.mjs
@@ -38,9 +86,120 @@ jobs:
       - run: node scripts/test-ifs-official-mirrors.mjs
       - run: python scripts/test-ifs-official-mirrors.py
       - run: python scripts/test-native-gfs-schedule.py
+      - run: node scripts/test-source-dry-run.mjs
+      - run: node scripts/test-source-http-metadata.mjs
+        if: github.event_name == 'pull_request'
+      - run: node scripts/test-source-audit.mjs
+        if: github.event_name == 'pull_request'
+      - run: python scripts/source-audit-artifact.py offline
+        if: github.event_name == 'pull_request'
+      - run: python scripts/test-source-audit-workflow.py
+        if: github.event_name == 'pull_request'
+      # One approved, exact PR synchronize only; never hourly or source mode.
+      - name: Confirm one-off authenticated prior-run artifact state
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: |
+          python scripts/test-source-artifact-pr.py offline
+          python scripts/test-source-artifact-pr.py preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Prepare tiny test-only artifact bodies
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: node scripts/test-source-artifact-pr.mjs prepare
+      - name: Upload immutable test intent (one day)
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        id: test-intent
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1, official Node 24
+        with:
+          name: wetternah-model-control-test-intent-v1
+          path: ${{ runner.temp }}/wetternah-artifact-proof/intent.json
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+          archive: true
+      - name: Upload immutable test result (one day)
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        id: test-result
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1, official Node 24
+        with:
+          name: wetternah-model-control-test-result-v1
+          path: ${{ runner.temp }}/wetternah-artifact-proof/result.json
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+          archive: true
+      - name: Verify actual authenticated artifact archive bytes and expiry
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: python scripts/test-source-artifact-pr.py verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTENT_ARTIFACT_ID: ${{ steps.test-intent.outputs.artifact-id }}
+          INTENT_ARTIFACT_DIGEST: ${{ steps.test-intent.outputs.artifact-digest }}
+          RESULT_ARTIFACT_ID: ${{ steps.test-result.outputs.artifact-id }}
+          RESULT_ARTIFACT_DIGEST: ${{ steps.test-result.outputs.artifact-digest }}
+      - name: Replay downloaded synthetic state with real artifact bytes
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: node scripts/test-source-artifact-pr.mjs verify
+      # Separate one-off read of the two known prior PR test archives only.
+      - name: Verify earlier known same-repo test artifacts (read only)
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == 'ae4ef35bcfa4773c6487aa0019d2cac1b105bb51' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: python scripts/test-source-artifact-pr.py prior-download
+        env:
+          GH_TOKEN: ${{ github.token }}
+      # Explicit draft-only metadata measurement. No upload, token, or dispatch.
+      - name: Explicit read-only provider metadata measurement
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: node scripts/model-readonly-dry-run.mjs
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+      # Explicit draft-only audit sequence, not a production control state.
+      - name: Verify exact prior audit-only checkpoint or explicit bootstrap
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: python scripts/source-audit-artifact.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
+      - name: Measure bounded audit metadata with no control authority
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: node scripts/model-source-audit.mjs
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
+      - name: Reject expired audit before checkpoint upload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: python scripts/source-audit-artifact.py guard
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
+      - name: Upload one immutable audit-only checkpoint (one day)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1, official Node 24
+        with:
+          name: wetternah-source-audit-v1-${{ inputs.audit_sequence }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/wetternah-source-audit/checkpoint.json
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+          archive: true
+      - name: Reject audit if checkpoint upload missed the slot
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: python scripts/source-audit-artifact.py guard
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
   coordinate:
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'dry_run' && inputs.mode != 'source_audit'
     permissions:
       contents: read
       actions: write
