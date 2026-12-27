@@ -268,9 +268,23 @@ def choose_ready_native_ifs(api, hours, previous=None, minimum=None, *, smoke=Fa
             for hour in ordered:
                 try:
                     valid = index(run,hour) is not None
+                except IFSCyclePending:
+                    if not smoke:raise
+                    print(f'IFS smoke source unverified: {run.isoformat()} +{hour} h; checking recent archive',flush=True)
+                    # A PR decoder smoke may prove a recent *actual* archived
+                    # cycle instead of aborting before it reads any GRIB bytes.
+                    # Production selection and its minimum/freshness stay strict.
+                    valid = False
                 except urllib.error.HTTPError as error:
-                    if error.code!=404:
+                    if error.headers and error.headers.get('Retry-After'):raise
+                    if error.code!=404 and not (smoke and
+                        error.code in (408,500,502,503,504)):
                         raise
+                    if error.code!=404:print(f'IFS smoke source HTTP {error.code}: {run.isoformat()} +{hour} h; checking recent archive',flush=True)
+                    valid = False
+                except OSError:
+                    if not smoke:raise
+                    print(f'IFS smoke source transport unavailable: {run.isoformat()} +{hour} h; checking recent archive',flush=True)
                     valid = False
                 if not valid:
                     print(f'IFS native inventory pending: {run.isoformat()} +{hour} h',flush=True)
@@ -329,9 +343,20 @@ def choose_ready_native_ifs_short(api, germany, previous=None, previous_lead=Non
         def available(hour):
             try:
                 valid = index(run,hour) is not None
+            except IFSCyclePending:
+                if not smoke:raise
+                print(f'IFS short smoke source unverified: {run.isoformat()} +{hour} h; checking recent archive',flush=True)
+                valid = False
             except urllib.error.HTTPError as error:
-                if error.code!=404:
-                    raise  # do not publish on an unknown source/transport failure
+                if error.headers and error.headers.get('Retry-After'):raise
+                if error.code!=404 and not (smoke and
+                    error.code in (408,500,502,503,504)):
+                    raise  # production never publishes on unknown transport
+                if error.code!=404:print(f'IFS short smoke source HTTP {error.code}: {run.isoformat()} +{hour} h; checking recent archive',flush=True)
+                valid = False
+            except OSError:
+                if not smoke:raise
+                print(f'IFS short smoke source transport unavailable: {run.isoformat()} +{hour} h; checking recent archive',flush=True)
                 valid = False
             if not valid:
                 print(f'IFS short inventory pending: {run.isoformat()} +{hour} h',flush=True)
