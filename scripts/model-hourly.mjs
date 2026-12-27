@@ -1,3 +1,4 @@
+import {publicationReader} from './model-publication-read.mjs';
 import {pathToFileURL} from 'node:url';
 const HOUR=3600000, active=new Set(['queued','in_progress','waiting','pending','requested']);
 export const DATA_REPO='colinheinz07-spec/Wetter-App';
@@ -286,7 +287,7 @@ async function main(){
  const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
  const result=await coordinate({slot,now:Date.now(),repairBundles:true,sourceProbe,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
-  read:(path,t)=>fetch('https://raw.githubusercontent.com/'+repo+'/'+path+'?hourly='+t,{cache:'no-store',signal:AbortSignal.timeout(10000)}),
+  read:publicationReader({repo,token,log:x=>console.log(JSON.stringify(x))}),
   history:async workflow=>sourceProbe!==null?activeWorkflowRuns(api,workflow):(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),
   dispatch:(workflow,inputs)=>api('workflows/'+workflow+'/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs})}),
