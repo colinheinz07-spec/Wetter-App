@@ -8,18 +8,18 @@ on:
         required: true
         type: string
       mode:
-        description: 'Mandatory hourly or targeted IFS source recovery'
+        description: 'Mandatory hourly or targeted native-model source recovery'
         required: false
         type: choice
         default: hourly
         options: [hourly, source_probe]
       probe_products:
-        description: 'JSON list of targeted native IFS products, source mode only'
+        description: 'JSON list of targeted native model products, source mode only'
         required: false
         type: string
         default: '[]'
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -34,6 +34,7 @@ jobs:
       - run: node scripts/test-model-hourly.mjs
       - run: node scripts/test-ifs-fallback-coordinator.mjs
       - run: node scripts/test-ifs-source-early.mjs
+      - run: node scripts/test-native-source-early.mjs
       - run: python scripts/test-native-gfs-schedule.py
   coordinate:
     needs: verify

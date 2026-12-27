@@ -193,16 +193,38 @@ export async function missingWarningBundles({rows,read,slot,now,log=()=>{}}) {
  }
  return repairs;
 }
-export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null,repairBundles=false,sourceProbe=null}){
+// The source-mode terminal/start checks are bounded availability hints. Actual
+// completeness, meteorology and no-regression publication are still verified by
+// the existing native importer. No extra model families or duplicate votes.
+export async function probeNativeSentinels({id,run,head}){
+ const p=nativeGroups.find(p=>p.id===id);
+ if(!p||id.startsWith('ifs')||!Number.isSafeInteger(run)||run%(p.cadence*HOUR)!==0||typeof head!=='function')return 'unknown';
+ const family=id.replace(/-de$/,''),stamp=new Date(run).toISOString().replace(/[-:T]/g,'').slice(0,10),day=stamp.slice(0,8),hh=stamp.slice(8,10);
+ const pad=(n,w)=>String(n).padStart(w,'0'),urls=[];
+ if(family.startsWith('icon-')){
+  const base='https://opendata.dwd.de/weather/nwp/v1/m/'+family+'/p/',cycle=encodeURIComponent(new Date(run).toISOString().slice(0,16));
+  urls.push(base+'T_2M/r/'+cycle+'/s/PT000H00M.grib2',base+'TOT_PREC/r/'+cycle+'/s/PT'+pad(p.lead,3)+'H00M.grib2');
+ }else if(family==='gfs'){
+  const base='https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.'+day+'/'+hh+'/atmos/gfs.t'+hh+'z.pgrb2.0p25.f';
+  urls.push(base+'000.idx',base+pad(p.lead,3)+'.idx');
+ }else if(family==='aifs'||family==='aifs-ens-control'){
+  const ensemble=family.endsWith('control'),stream=ensemble?'enfo':'oper',kind=ensemble?'cf':'fc',model=ensemble?'aifs-ens':'aifs-single';
+  const base='https://data.ecmwf.int/forecasts/'+day+'/'+hh+'z/'+model+'/0p25/'+stream+'/'+stamp+'0000-';
+  urls.push(base+'0h-'+stream+'-'+kind+'.index',base+p.lead+'h-'+stream+'-'+kind+'.index');
+ }else return 'unknown';
+ const rs=await Promise.all(urls.map(async u=>{try{return (await head(u)).status}catch{return null}}));
+ return rs.every(s=>s===200)?'ready':rs.some(s=>s!==200&&s!==404)?'unknown':'pending';
+}
+export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null,probeNative=null,repairBundles=false,sourceProbe=null}){
  const early=sourceProbe!==null;
- if(early&&(!Array.isArray(sourceProbe)||sourceProbe.length<1||sourceProbe.length>4||new Set(sourceProbe).size!==sourceProbe.length||sourceProbe.some(id=>!['ifs','ifs-de','ifs-short','ifs-short-de'].includes(id))||sourceProbe.some(id=>id.startsWith('ifs-short')?typeof probeShort!=='function':typeof probe!=='function')))throw Error('invalid source probe targets');
+ if(early&&(!Array.isArray(sourceProbe)||sourceProbe.length<1||sourceProbe.length>nativeIds.length||new Set(sourceProbe).size!==sourceProbe.length||sourceProbe.some(id=>!nativeIds.includes(id))||sourceProbe.some(id=>id.startsWith('ifs-short')?typeof probeShort!=='function':id.startsWith('ifs')?typeof probe!=='function':typeof probeNative!=='function')))throw Error('invalid source probe targets');
  if(!Number.isSafeInteger(slot)||slot%(early?300000:HOUR)||early&&slot%HOUR===0||!Number.isSafeInteger(now)||now<slot||now-slot>=HOUR)throw Error('expired or invalid model coordination slot');
  const targets=early?sourceProbe:nativeIds;
  const rows=new Map(),products=early?nativeGroups.filter(p=>targets.includes(p.id)):[...groups.flatMap(g=>g.products),...nativeGroups];
  // One product's transient failure must never abort the remaining checks.
  for(const p of products){
   let state;
-  try{const response=await read(p.path,slot);state=response.status===404?{state:'missing'}:response.ok?checkManifest(p,await response.json(),slot,now):{state:'unavailable',http:response.status};}
+  try{const response=await read(p.path,slot);state=response.status===404?{state:'missing'}:response.ok?checkManifest(early&&!p.id.startsWith('ifs')?{...p,lag:0}:p,await response.json(),slot,now):{state:'unavailable',http:response.status};}
   catch{state={state:'unavailable'};}
   rows.set(p.path,state);log({kind:'model-publication',product:p.id,path:p.path,...state});
  }
@@ -236,7 +258,14 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
   if(plan){
    log({kind:id.startsWith('ifs-short')?'ifs-short-source-readiness':'ifs-source-readiness',product:id,...plan});
    if(plan.due&&(!early||['native_ready','fallback_ready'].includes(plan.reason)))stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,(early?['source_pending','native_unknown','fallback_unknown','fallback_manifest_unknown','fallback_already_published','manifest_due']:['source_pending','fallback_already_published']).includes(plan.reason)?plan.reason:'already_current');
-  }else if(!early&&due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,'already_current');
+  }else if(early){
+   const ps=nativeGroups.filter(p=>p.id===id),states=ps.map(p=>rows.get(p.path)?.state);
+   if(states.every(s=>s==='current')){add('native-maps.yml',id,'already_current');continue;}
+   if(states.some(s=>!['current','behind','missing'].includes(s))){add('native-maps.yml',id,'publication_unknown');continue;}
+   let readiness='unknown';try{readiness=await probeNative({id,run:expected({...ps[0],lag:0},slot)});}catch{}
+   log({kind:'native-source-readiness',product:id,state:readiness});
+   if(readiness==='ready')stale.push(id);else add('native-maps.yml',id,readiness==='pending'?'source_pending':'source_unknown');
+  }else if(due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,'already_current');
  }
  if(stale.length){
   try{
@@ -287,6 +316,7 @@ async function main(){
  const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,text:async()=>body};})());return indexReads.get(url);};
  const result=await coordinate({slot,now:Date.now(),repairBundles:true,sourceProbe,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
+  probeNative:opts=>probeNativeSentinels({...opts,head:url=>fetch(url,{method:'HEAD',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})}),
   read:publicationReader({repo,token,log:x=>console.log(JSON.stringify(x))}),
   history:async workflow=>sourceProbe!==null?activeWorkflowRuns(api,workflow):(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),
