@@ -152,3 +152,22 @@ missing=new Set(['main/data/icon-d2-hourly.meta.json']);
 result=await coordinate({...opts,history:async()=>[]});
 assert.deepEqual(dispatched,[{workflow:'icon-hourly.yml',inputs:{}}]);
 console.log('PASS independent ICON point lane recovers regardless of upstream dispatch, active points and already-published points remain untouched');
+
+// Actual DWD intermediate EU 21Z was selected and published by the 27 Dec
+// 00:02 independent native-point import with 49 complete hourly frames. The
+// existing hourly producer also explicitly opts into these 3h EU runs. Detect
+// stale 18Z short products at 00Z without demanding 120h from an intermediate run.
+const euSlot=Date.parse('2026-12-27T00:00:00Z'),eu21=Date.parse('2026-12-26T21:00:00Z'),eu18=Date.parse('2026-12-26T18:00:00Z');
+for(const path of ['main/data/icon-eu-hourly.meta.json','generated-points-icon-eu/point-index.json']){
+ const p=byPath.get(path);assert.equal(expected(p,euSlot),eu21);
+ const m={model:'ICON-EU',run:new Date(eu18).toISOString(),generated:'2026-12-26T22:00:00Z',maxHour:48,hours:Array.from({length:49},(_,i)=>i)};
+ assert.equal(checkManifest(p,m,euSlot,euSlot).state,'behind');
+ const newer={...m,run:new Date(eu21).toISOString(),generated:'2026-12-26T23:59:00Z'};
+ assert.equal(checkManifest(p,newer,euSlot,euSlot).state,'current');
+ assert.equal(checkManifest(p,{...newer,maxHour:26,hours:Array.from({length:27},(_,i)=>i)},euSlot,euSlot).state,'behind');
+}
+for(const path of ['main/data/icon-eu.meta.json','generated-native-icon-eu/index.json','generated-native-icon-eu-de/index.json']){
+ const p=byPath.get(path);assert.equal(expected(p,euSlot),eu18);assert.equal(p.lead,120);
+ assert.equal(checkManifest(p,{model:'ICON-EU',run:new Date(eu18).toISOString(),generated:'2026-12-26T22:00:00Z',maxHour:120,hours:[0,120]},euSlot,euSlot).state,'current');
+}
+console.log('PASS actual EU 21Z intermediate hourly/point cadence, unchanged six-hour 120h full-run products, insufficient coverage remains behind');
