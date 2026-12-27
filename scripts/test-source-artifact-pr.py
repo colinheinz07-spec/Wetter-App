@@ -143,8 +143,43 @@ def offline():
         refuses(lambda:read_archive(b,bad,'intent'))
     print('PASS offline identity, expiration, archive hash/size/member/schema, duplicate and absent artifact tests')
 
+
+PRIOR_PROOF_RUN=52153691199
+PRIOR_PROOF_SHA='ae4ef35bcfa4773c6487aa0019d2cac1b105bb51'
+PRIOR_PROOF={
+ 'intent':(17994155108,523,613,'14aa1f7fbecf350c557a0366b53c4665ac76733331e95cee0a0113d4c2e7a0e9','2026-12-28T18:39:17Z'),
+ 'result':(17994135119,531,628,'4cfcdd7b5592c96b55710079df63f49faa7cbe674d95f362380db47b3f99d8ee','2026-12-28T18:39:18Z'),
+}
+def prior_download():
+    # Separate approved one-off follow-up in the naturally triggered PR
+    # verify job. Only the two known prior test artifacts may be downloaded.
+    # No upload, overwrite, deletion, or unrelated artifact download.
+    check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_EVENT_NAME')=='pull_request' and os.environ.get('GITHUB_RUN_ATTEMPT')=='1','not authorized PR test context')
+    with open(os.environ['GITHUB_EVENT_PATH']) as f:event=json.load(f)
+    pr=event.get('pull_request',{})
+    check(event.get('action')=='synchronize' and event.get('before')==PRIOR_PROOF_SHA and event.get('number')==48 and pr.get('head',{}).get('ref')==BRANCH and pr.get('head',{}).get('repo',{}).get('id')==REPO_ID,'not the single approved prior-download synchronization')
+    token=os.environ.get('GH_TOKEN','');runid=int(os.environ['GITHUB_RUN_ID']);head=pr['head']['sha']
+    validate_run(api_json(token,'runs/'+str(runid)),runid,head)
+    validate_run(api_json(token,'runs/'+str(PRIOR_PROOF_RUN)),PRIOR_PROOF_RUN,PRIOR_PROOF_SHA,prior=True)
+    check(not list_artifacts(token,runid),'current prior-download run must not upload artifacts')
+    rows=list_artifacts(token,PRIOR_PROOF_RUN);check(len(rows)==2,'prior test has unexpected artifact set')
+    now=dt.datetime.now(dt.timezone.utc);total=0
+    for kind,(aid,archive_bytes,payload_bytes,sha,expiry) in PRIOR_PROOF.items():
+        a=unique_artifact(rows,TEST_NAMES[kind]);validate_metadata(a,kind,PRIOR_PROOF_RUN,PRIOR_PROOF_SHA,aid,sha,now)
+        check(a['size_in_bytes']==archive_bytes and a['expires_at']==expiry,'prior artifact fixed metadata changed')
+        # Digest/length identity means this is exactly the same synthetic
+        # body that already passed model-source-control-contract replay.
+        data=read_archive(download_archive(token,aid),a,kind);payload(data,kind,PRIOR_PROOF_RUN,PRIOR_PROOF_SHA)
+        check(len(data)==payload_bytes,'prior payload length changed')
+        total+=len(data)
+        print('PR-only prior archive verified id',aid,'prior run',PRIOR_PROOF_RUN,'current run',runid,'archive bytes',archive_bytes,'payload bytes',len(data),'SHA256',sha,'expires',expiry)
+    check(total==1241,'prior payload aggregate changed')
+    check(not list_artifacts(token,runid),'prior-download run created artifacts')
+    print('PASS actual earlier same-repo workflow archive download, exact original test-only schema; no upload, no production transport')
+
 def main(mode):
     if mode=='offline':offline();return
+    if mode=='prior-download':prior_download();return
     runid,head,folder=context();token=os.environ.get('GH_TOKEN','')
     validate_run(api_json(token,'runs/'+str(runid)),runid,head)
     if mode=='preflight':

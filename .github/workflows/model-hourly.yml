@@ -19,7 +19,7 @@ on:
         type: string
         default: '[]'
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/source-progress-ledger.mjs','scripts/source-dry-run.mjs','scripts/test-source-dry-run.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -44,6 +44,7 @@ jobs:
       - run: node scripts/test-ifs-official-mirrors.mjs
       - run: python scripts/test-ifs-official-mirrors.py
       - run: python scripts/test-native-gfs-schedule.py
+      - run: node scripts/test-source-dry-run.mjs
       # One approved, exact PR synchronize only; never hourly or source mode.
       - name: Confirm one-off authenticated prior-run artifact state
         if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
@@ -89,6 +90,12 @@ jobs:
       - name: Replay downloaded synthetic state with real artifact bytes
         if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
         run: node scripts/test-source-artifact-pr.mjs verify
+      # Separate one-off read of the two known prior PR test archives only.
+      - name: Verify earlier known same-repo test artifacts (read only)
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == 'ae4ef35bcfa4773c6487aa0019d2cac1b105bb51' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
+        run: python scripts/test-source-artifact-pr.py prior-download
+        env:
+          GH_TOKEN: ${{ github.token }}
   coordinate:
     needs: verify
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
