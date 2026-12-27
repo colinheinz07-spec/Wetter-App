@@ -1,0 +1,2 @@
+PASS: independent UTC opportunity denominator, known outage vs checked, immutable proof, stale label, retry, monitor gap, no duplicates, late and pending source SLA
+PASS: missing publication time, wrong UI artifact, prior source cohort, forecast/observed distinction
