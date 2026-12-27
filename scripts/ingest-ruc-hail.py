@@ -11,6 +11,9 @@ import gzip
 import json
 import re
 import runpy
+import time
+import http.client
+from urllib.error import URLError, HTTPError
 from pathlib import Path
 from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
@@ -21,9 +24,25 @@ MODEL='ICON-D2-RUC'
 FIELD='DEMAX_HAIL_S'
 HERE=Path(__file__).parent
 HOURS=list(range(28))
+# At most four extra exact GETs per run, each URL at most once after a
+# transient transport failure. HTTP responses are never retried here.
+_RETRY_REMAINING=4
+
+def transient_read(error):
+    if isinstance(error,HTTPError):return False
+    if isinstance(error,URLError):error=error.reason
+    return isinstance(error,(http.client.RemoteDisconnected,http.client.IncompleteRead,ConnectionResetError,TimeoutError))
 
 def get(url):
-    with urlopen(Request(url,headers={'User-Agent':'WetterApp/1.0'}),timeout=40) as r:return r.read()
+    global _RETRY_REMAINING
+    for attempt in range(2):
+        try:
+            with urlopen(Request(url,headers={'User-Agent':'WetterApp/1.0'}),timeout=40) as r:return r.read()
+        except (OSError,http.client.HTTPException) as error:
+            if attempt or not transient_read(error) or _RETRY_REMAINING<=0:raise
+            _RETRY_REMAINING-=1
+            print('RUC hail: retry exact GET after',type(error).__name__,'remaining',_RETRY_REMAINING,flush=True)
+            time.sleep(3)
 
 def runs(parameter):
     return sorted(set(unquote(x) for x in re.findall(r'href="([^"/]+T\d{2}(?::|%3[Aa])\d{2})/"',get(ROOT+parameter+'/r/').decode())),reverse=True)

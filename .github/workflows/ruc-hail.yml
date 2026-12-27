@@ -5,7 +5,7 @@ on:
     - cron: '55 * * * *'
   push:
     branches: [main]
-    paths: ['scripts/ingest-ruc-hail.py','scripts/native-point.py','.github/workflows/ruc-hail.yml']
+    paths: ['scripts/ingest-ruc-hail.py','scripts/test-ruc-hail.py','scripts/native-point.py','.github/workflows/ruc-hail.yml']
 permissions:
   contents: write
 concurrency:
@@ -25,6 +25,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install 'eccodes>=2.42' numpy scipy
+      - run: python scripts/test-ruc-hail.py
       - name: Fetch and publish validated DWD hail snapshot
         env:
           GH_TOKEN: ${{ github.token }}
