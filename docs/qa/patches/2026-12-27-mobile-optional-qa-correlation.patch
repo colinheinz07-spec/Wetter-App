@@ -1,0 +1,499 @@
+--- a/.github/workflows/mobile-live.yml
++++ b/.github/workflows/mobile-live.yml
+@@ -1,6 +1,17 @@
+ name: Mobile independent live surface analysis
+ on:
+   workflow_dispatch:
++    inputs:
++      slot_utc:
++        description: Optional existing weather-pipeline UTC five-minute slot
++        type: string
++        required: false
++        default: ''
++      tick_id:
++        description: Optional existing weather-pipeline dispatch correlation
++        type: string
++        required: false
++        default: ''
+   schedule:
+     # Check shortly after likely publication times; GitHub scheduling may
+     # still be delayed, so the client must keep validating exact data age.
+@@ -10,6 +21,10 @@
+     paths: ['scripts/archive-ruc-day.py','scripts/test-ruc-day-archive.py','scripts/test-ruc-history-git.py','scripts/ingest-ruc-live.py','scripts/ingest-ruc-hail.py','scripts/test-ruc-live.py','.github/workflows/mobile-live.yml']
+ permissions:
+   contents: write
++env:
++  WEATHER_QA_WORKFLOW: mobile-live.yml
++  WEATHER_QA_SLOT_UTC: ${{ inputs.slot_utc || '' }}
++  WEATHER_QA_TICK_ID: ${{ inputs.tick_id || '' }}
+ concurrency:
+   group: mobile-ruc-live-snapshot
+   cancel-in-progress: false
+@@ -25,6 +40,9 @@
+       - uses: actions/setup-python@v5
+         with:
+           python-version: '3.12'
++      - name: Record optional RUC QA dispatch context
++        continue-on-error: true
++        run: WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py context
+       - run: pip install 'eccodes>=2.42' numpy scipy
+       - run: python scripts/test-ruc-live.py
+       - name: Publish native analysis tiles
+@@ -48,8 +66,12 @@
+             if [ -z "$(git -C "$dir" ls-tree FETCH_HEAD analysis-map.json.gz)" ]; then previous=''; fi
+             if [ -n "$previous" ]; then args+=(--previous-run "$previous"); fi
+           fi
+-          python scripts/ingest-ruc-live.py --output "$dir" "${args[@]}"
++          WEATHER_QA_ACTIVE=1 python scripts/ingest-ruc-live.py --output "$dir" "${args[@]}"
+           if [ ! -s "$dir/index.json" ]; then
++            # This outcome is not a new publish. Preserve exact prior ref where available.
++            if [ -n "$old" ]; then
++              WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py prior --product mobile-live-data --ref "$old" || true
++            fi
+             printf '%s\n' '### RUC: checked; no new model analysis published' "Source check (UTC): $(date -u +%FT%TZ)" >> "$GITHUB_STEP_SUMMARY"
+             exit 0
+           fi
+@@ -59,6 +81,7 @@
+           git -C "$dir" add -- '*.json.gz' index.json
+           git -C "$dir" commit -m 'Generated RUC live analysis snapshot'
+           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
++          WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py publish --product mobile-live-data --ref "$(git -C "$dir" rev-parse HEAD)" --previous "$old" --artifact "$dir/index.json" --status push-confirmed || true
+           printf '%s\n' '### RUC: published a new model analysis' "Published (UTC): $(date -u +%FT%TZ)" >> "$GITHUB_STEP_SUMMARY"
+           python -c 'import json,sys; d=json.load(open(sys.argv[1])); print("Model valid time (UTC):", d["run"]); print("Packet generation time (UTC):", d["generated"])' "$dir/index.json" >> "$GITHUB_STEP_SUMMARY"
+       - name: Retain verified historical RUC point tiles
+@@ -107,6 +130,7 @@
+           for f in "$dir"/history-[0-9]*-*-*.json.gz "$dir"/history-map-[0-9]*-*.json.gz; do [ -f "$f" ] || continue; git -C "$dir" update-index --add --cacheinfo 100644,"$(git -C "$dir" hash-object -w "$f")","$(basename "$f")"; done
+           git -C "$dir" commit -m 'Generated RUC point history'
+           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
++          WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py publish --product mobile-live-history --ref "$(git -C "$dir" rev-parse HEAD)" --previous "$old" --artifact "$dir/index.json" --status push-confirmed || true
+       - name: Recover historical map views from the existing point archive
+         timeout-minutes: 4
+         continue-on-error: true
+@@ -145,3 +169,4 @@
+           git -C "$dir" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+           git -C "$dir" commit -m 'Generated RUC point history'
+           git -C "$dir" push --force-with-lease="$ref:$old" origin "HEAD:$ref"
++          WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py publish --product mobile-live-history --ref "$(git -C "$dir" rev-parse HEAD)" --previous "$old" --artifact "$dir/index.json" --status push-confirmed || true
+--- a/.github/workflows/mobile-observations.yml
++++ b/.github/workflows/mobile-observations.yml
+@@ -1,6 +1,17 @@
+ name: Mobile observed weather and precipitation history
+ on:
+   workflow_dispatch:
++    inputs:
++      slot_utc:
++        description: Optional existing weather-pipeline UTC five-minute slot
++        type: string
++        required: false
++        default: ''
++      tick_id:
++        description: Optional existing weather-pipeline dispatch correlation
++        type: string
++        required: false
++        default: ''
+   schedule:
+     - cron: '4,9,14,19,24,29,34,39,44,49,54,59 * * * *'
+   push:
+@@ -8,6 +19,10 @@
+     paths: ['scripts/archive-station-history.py','scripts/ingest-observed-surface.py','scripts/ingest-radar-history.py','scripts/ingest-satellite-cloud.py','scripts/test-satellite-cloud.py','.github/workflows/mobile-observations.yml']
+ permissions:
+   contents: write
++env:
++  WEATHER_QA_WORKFLOW: mobile-observations.yml
++  WEATHER_QA_SLOT_UTC: ${{ inputs.slot_utc || '' }}
++  WEATHER_QA_TICK_ID: ${{ inputs.tick_id || '' }}
+ jobs:
+   observations:
+     strategy:
+@@ -33,6 +48,10 @@
+       - uses: actions/setup-python@v5
+         with:
+           python-version: '3.12'
++      - name: Record optional radar history QA dispatch context
++        if: matrix.branch == 'mobile-radar-history'
++        continue-on-error: true
++        run: WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py context
+       - if: matrix.branch == 'mobile-radar-history'
+         run: pip install h5py numpy pyproj
+       - if: matrix.branch == 'mobile-observed-surface'
+@@ -60,6 +79,8 @@
+           echo "RADAR_PREVIOUS_SHA=$previous" >> "$GITHUB_ENV"
+           echo "RADAR_PREVIOUS_FILE=$RUNNER_TEMP/radar-previous.json.gz" >> "$GITHUB_ENV"
+       - run: python scripts/${{ matrix.script }}
++        env:
++          WEATHER_QA_ACTIVE: ${{ matrix.branch == 'mobile-radar-history' && '1' || '0' }}
+       - name: Publish validated independent snapshot
+         env:
+           BRANCH: ${{ matrix.branch }}
+@@ -94,6 +115,9 @@
+           fi
+           commit=$(git commit-tree "$tree" -m "$subject")
+           git push --force-with-lease="$ref:$previous" origin "$commit:$ref"
++          if test "$BRANCH" = mobile-radar-history; then
++            WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py publish --product mobile-radar-history --ref "$commit" --previous "$previous" --artifact "data/$PACKET" --status push-confirmed || true
++          fi
+ 
+       - name: Retain qualified historical SYNOP point observations
+         if: matrix.branch == 'mobile-observed-surface'
+--- a/.github/workflows/mobile-radar.yml
++++ b/.github/workflows/mobile-radar.yml
+@@ -1,6 +1,17 @@
+ name: Mobile independent live radar and surface phase
+ on:
+   workflow_dispatch:
++    inputs:
++      slot_utc:
++        description: Optional existing weather-pipeline UTC five-minute slot
++        type: string
++        required: false
++        default: ''
++      tick_id:
++        description: Optional existing weather-pipeline dispatch correlation
++        type: string
++        required: false
++        default: ''
+   schedule:
+     - cron: '1,6,11,16,21,26,31,36,41,46,51,56 * * * *'
+   push:
+@@ -8,6 +19,10 @@
+     paths: ['scripts/ingest-radar-phase.py','scripts/ingest-radar-points.py','scripts/ingest-radar-nowcast.py','scripts/split-radar-nowcast.py','scripts/radar_rolling_forecast.py','scripts/test-rv-split.py','scripts/ingest-opera-radar.py','scripts/ingest-swiss-radar.py','.github/workflows/mobile-radar.yml']
+ permissions:
+   contents: write
++env:
++  WEATHER_QA_WORKFLOW: mobile-radar.yml
++  WEATHER_QA_SLOT_UTC: ${{ inputs.slot_utc || '' }}
++  WEATHER_QA_TICK_ID: ${{ inputs.tick_id || '' }}
+ jobs:
+   radar:
+     strategy:
+@@ -39,8 +54,14 @@
+       - uses: actions/setup-python@v5
+         with:
+           python-version: '3.12'
++      - name: Record optional RY QA dispatch context
++        if: matrix.kind == 'ry'
++        continue-on-error: true
++        run: WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py context
+       - run: pip install h5py numpy pyproj
+       - run: mkdir -p data && python scripts/${{ matrix.script }}
++        env:
++          WEATHER_QA_ACTIVE: ${{ matrix.kind == 'ry' && '1' || '0' }}
+       - name: Validate packet and check Oberstdorf
+         env:
+           PACKET: data/${{ matrix.file }}
+@@ -96,10 +117,18 @@
+             test "$(git log -1 --format=%s "$previous")" = "$subject"
+           fi
+           blob=$(git hash-object -w "data/$PACKET")
+-          if test -n "$previous" && test "$(git rev-parse "$previous:$PACKET")" = "$blob"; then exit 0; fi
++          if test -n "$previous" && test "$(git rev-parse "$previous:$PACKET")" = "$blob"; then
++            if test "$KIND" = ry; then
++              WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py publish --product mobile-radar-ry --ref "$previous" --previous "$previous" --artifact "data/$PACKET" --status unchanged || true
++            fi
++            exit 0
++          fi
+           tree=$(printf '100644 blob %s\t%s\n' "$blob" "$PACKET" | git mktree)
+           commit=$(git commit-tree "$tree" -m "$subject")
+           git push --force-with-lease="$ref:$previous" origin "$commit:$ref"
++          if test "$KIND" = ry; then
++            WEATHER_QA_ACTIVE=1 python scripts/weather_qa_log.py publish --product mobile-radar-ry --ref "$commit" --previous "$previous" --artifact "data/$PACKET" --status push-confirmed || true
++          fi
+       - name: Publish independently compressed RV frames
+         if: matrix.kind == 'rv'
+         run: |
+--- a/scripts/ingest-radar-history.py
++++ b/scripts/ingest-radar-history.py
+@@ -14,6 +14,8 @@
+ import json
+ import os
+ from pathlib import Path
++from threading import Lock
++from weather_qa_log import emit as qa_emit, digest_bytes as qa_digest, file_sha as qa_file_sha, utc_now as qa_now
+ import re
+ import urllib.request
+ import h5py
+@@ -335,12 +337,22 @@
+ def main():
+     now=int(dt.datetime.now(UTC).timestamp());start=(now//3600-26)*3600;end=now//300*300
+     rw=listing('rw',now);ry=listing('ry',now);jobs=choose_intervals(rw,ry,start,end)
++    qa_emit('qa_source_listing', product='mobile-radar-history', rw_listed=len(rw), ry_listed=len(ry),
++            selected_intervals=len(jobs), previous_ref=os.environ.get('RADAR_PREVIOUS_SHA'))
++    input_facts=set();input_lock=Lock()
+     def get(job):
+         product,t,url=job
+-        try:return decode(read(url),product,t)
++        try:
++            blob=read(url);row=decode(blob,product,t)
++            digest=qa_digest(blob)
++            if digest:
++                with input_lock: input_facts.add((product,t,digest))
++            return row
+         except Exception as e:print(product,t,str(e)[:100],flush=True);return None
+     with cf.ThreadPoolExecutor(max_workers=5) as pool:rows=[r for r in pool.map(get,jobs) if r]
+-    if not rows:raise RuntimeError('No newly validated radar history; keep previous publication')
++    if not rows:
++        qa_emit('qa_source_checked', product='mobile-radar-history', outcome='failed', reason='no-newly-validated-intervals')
++        raise RuntimeError('No newly validated radar history; keep previous publication')
+     fresh_rows=list(rows);prior_blob=None;previous=[]
+     through=max(r['end'] for r in rows)
+     # Preserve the last valid history, without substituting timestamps or
+@@ -390,6 +402,23 @@
+     with gzip.open(path.with_name('radar-rolling-ledger.json.gz'),'wt',encoding='utf-8',compresslevel=3) as f:
+         json.dump({'schema':1,'product':'RADOLAN-rolling-ledger','generated':now,'grid':GRID,'rollingRy':ledger},f,separators=(',',':'))
+     with gzip.open(path,'wt',encoding='utf-8',compresslevel=3) as f:json.dump(data,f,separators=(',',':'))
++    completed_at=qa_now()
+     print(len(rows),'nonoverlapping radar intervals',path.stat().st_size,'bytes',flush=True)
++    # Fresh inputs are exact raw-byte hashes, retained lineage is only partial.
++    # This digest is not claimed to identify the complete composed history.
++    trace=qa_digest(json.dumps(sorted(input_facts),separators=(',',':')).encode())
++    latest_ry_t=max((t for product,t,_ in input_facts if product=='ry'),default=None)
++    latest_ry_hashes=sorted({digest for product,t,digest in input_facts if product=='ry' and t==latest_ry_t})
++    qa_emit('qa_source_checked', product='mobile-radar-history', outcome='validated-inputs',
++            identity_strength='partial-direct-inputs-plus-previous-packet', raw_input_count=len(input_facts),
++            raw_input_set_sha256=trace, previous_ref=os.environ.get('RADAR_PREVIOUS_SHA'),
++            latest_fetched_ry_valid_at=dt.datetime.fromtimestamp(latest_ry_t,UTC).isoformat() if latest_ry_t is not None else None,
++            latest_fetched_ry_hashes=latest_ry_hashes, source_valid_at=dt.datetime.fromtimestamp(rows[-1]['end'],UTC).isoformat())
++    qa_emit('qa_import_completed', product='mobile-radar-history', outcome='completed', completed_at=completed_at,
++            identity_strength='partial-direct-inputs-plus-previous-packet', raw_input_set_sha256=trace,
++            generated_at=dt.datetime.fromtimestamp(now,UTC).isoformat(),
++            source_valid_at=dt.datetime.fromtimestamp(rows[-1]['end'],UTC).isoformat(),
++            interval_count=len(rows), artifact_name=path.name, artifact_sha256=qa_file_sha(path),
++            rolling_ledger_sha256=qa_file_sha(path.with_name('radar-rolling-ledger.json.gz')))
+ 
+ if __name__=='__main__':main()
+--- a/scripts/ingest-radar-points.py
++++ b/scripts/ingest-radar-points.py
+@@ -11,6 +11,7 @@
+ import json
+ import urllib.request
+ from pathlib import Path
++from weather_qa_log import emit as qa_emit, digest_bytes as qa_digest, file_sha as qa_file_sha, utc_now as qa_now
+ 
+ import h5py
+ import numpy as np
+@@ -71,14 +72,26 @@
+             payload=decode(blob,now)
+             if not now-dt.timedelta(minutes=20)<=dt.datetime.fromisoformat(payload['time'])<=now:
+                 raise ValueError('Stale RY scan')
++            input_sha=qa_digest(blob)
++            source_id=f'DWD-RADOLAN-RY:{payload["time"]}:{input_sha}' if input_sha else None
++            qa_emit('qa_source_checked', product='mobile-radar-ry', outcome='validated-scan',
++                    source_valid_at=payload['time'], source_run_at=None, source_locator=address,
++                    source_sha256=input_sha, source_id=source_id,
++                    identity_strength='exact-input' if input_sha else 'unknown')
+             break
+         except (OSError, ValueError, KeyError) as exc:
+             errors.append(str(exc))
+     else:
++        qa_emit('qa_source_checked', product='mobile-radar-ry', outcome='failed', reason='no-fresh-validated-scan')
+         raise RuntimeError('No fresh DWD RY scan: '+'; '.join(errors))
+     path=Path('data/radar-points.json.gz');temp=path.with_suffix('.tmp')
+     with temp.open('wb') as f:
+         with gzip.GzipFile(filename='',fileobj=f,mode='wb',mtime=0) as z:z.write(json.dumps(payload,separators=(',',':')).encode())
+-    temp.replace(path);print(f'RY scan {payload["time"]}: {path.stat().st_size} bytes',flush=True)
++    temp.replace(path);completed_at=qa_now();print(f'RY scan {payload["time"]}: {path.stat().st_size} bytes',flush=True)
++    qa_emit('qa_import_completed', product='mobile-radar-ry', outcome='completed', completed_at=completed_at,
++            artifact_generated_at=completed_at,
++            source_valid_at=payload['time'], source_run_at=None, source_id=source_id,
++            identity_strength='exact-input' if input_sha else 'unknown',
++            artifact_name=path.name, artifact_sha256=qa_file_sha(path))
+ 
+ if __name__=='__main__':main()
+--- a/scripts/ingest-ruc-live.py
++++ b/scripts/ingest-ruc-live.py
+@@ -12,6 +12,8 @@
+ import runpy
+ from pathlib import Path
+ from concurrent.futures import ThreadPoolExecutor
++from threading import Lock
++from weather_qa_log import emit as qa_emit, digest_bytes as qa_digest, file_sha as qa_file_sha, utc_now as qa_now
+ from urllib.request import Request, urlopen
+ 
+ import numpy as np
+@@ -258,13 +260,25 @@
+     helper=runpy.run_path(str(HERE/'ingest-ruc-hail.py'))
+     get,runs,folder,filename,coords,decode_static=(helper[k] for k in ('get','runs','folder','filename','coords','decode'))
+     now=dt.datetime.now(UTC)
+-    for run in runs('T_2M'):
++    listed_runs=runs('T_2M');incomplete=[]
++    qa_emit('qa_source_listing', product='mobile-live-data', listing_field='T_2M',
++            listed_count=len(listed_runs), newest_advertised=listed_runs[:8], previous_run=args.previous_run)
++    for run in listed_runs:
+         at=dt.datetime.fromisoformat(stamp(run))
+         if args.previous_run and at<=dt.datetime.fromisoformat(args.previous_run):
++            qa_emit('qa_source_checked', product='mobile-live-data', outcome='no-newer-complete-analysis',
++                    identity_strength='nominal-only', candidate_run=at.isoformat(), previous_run=args.previous_run,
++                    incomplete_newer_count=len(incomplete), incomplete_newer=incomplete[:8])
+             print('No newer analysis'); return
+         if not dt.timedelta(0)<=now-at<=dt.timedelta(minutes=150): continue
+         try:
+-            def read(p): return p,decode(get(folder(p,run)+filename(0)),run)
++            core_facts=[];core_lock=Lock()
++            def read(p):
++                blob=get(folder(p,run)+filename(0)); decoded=decode(blob,run)
++                digest=qa_digest(blob)
++                if digest:
++                    with core_lock: core_facts.append((p,digest))
++                return p,decoded
+             with ThreadPoolExecutor(max_workers=4) as pool: raw=dict(pool.map(read,INPUTS))
+             identity,first=raw['T_2M']
+             if any(i!=identity or len(a)!=len(first) for i,a in raw.values()): raise ValueError('Mixed native grids')
+@@ -301,10 +315,32 @@
+             context=optional_context(run,identity,len(first),folder,filename)
+             manifest=build_snapshot(args.output,lon,lat,fields,at.isoformat(),dt.datetime.now(UTC).isoformat(),gust,terrain,context,identity)
+             build_analysis_map(args.output,lon,lat,fields,manifest['run'],manifest['generated'],history_context=manifest)
++            completed_at=qa_now()
+             i=np.argmin(((lon-10.2761)*np.cos(np.radians(47.4084)))**2+(lat-47.4084)**2)
+             print('Oberstdorf native analysis',at.isoformat(),'temperature',round(float(fields['temp2'][i]),2),'model elevation',round(float(terrain[i])) if terrain is not None else 'unavailable',flush=True)
++            # Exact native core hashes do not identify terrain/coords/context/gust
++            # as a complete upstream input set, so keep lineage explicitly partial.
++            core_trace=qa_digest(json.dumps(sorted(core_facts),separators=(',',':')).encode())
++            qa_emit('qa_source_checked', product='mobile-live-data', outcome='validated-candidate',
++                    identity_strength='partial-core-native-fields', source_run_at=at.isoformat(),
++                    source_valid_at=at.isoformat(), core_input_count=len(core_facts),
++                    core_input_set_sha256=core_trace, required_fields=sorted(raw),
++                    gust_provenance=gust, optional_context_fields=sorted(context or {}),
++                    incomplete_newer_count=len(incomplete))
++            qa_emit('qa_import_completed', product='mobile-live-data', outcome='completed', completed_at=completed_at,
++                    identity_strength='partial-core-native-fields', source_run_at=manifest['run'],
++                    source_valid_at=manifest['run'], generated_at=manifest['generated'],
++                    fields=manifest['fields'], tile_count=len(manifest['tiles']), gust_provenance=gust,
++                    core_input_set_sha256=core_trace, artifact_name='index.json',
++                    artifact_sha256=qa_file_sha(Path(args.output)/'index.json'))
+             print(f'Published {len(manifest["tiles"])} native tiles for {at.isoformat()}',flush=True); return
+-        except (OSError,ValueError,RuntimeError) as e: print('Incomplete run',run,e,flush=True)
++        except (OSError,ValueError,RuntimeError) as e:
++            incomplete.append({'run':run,'error_type':type(e).__name__})
++            qa_emit('qa_source_candidate', product='mobile-live-data', outcome='incomplete',
++                    candidate_run=run, error_type=type(e).__name__)
++            print('Incomplete run',run,e,flush=True)
++    qa_emit('qa_source_checked', product='mobile-live-data', outcome='failed',
++            reason='no-complete-fresh-analysis', incomplete_count=len(incomplete))
+     raise RuntimeError('No complete fresh RUC surface analysis available')
+ 
+ 
+--- /dev/null
++++ b/scripts/weather_qa_log.py
+@@ -0,0 +1,122 @@
++"""Best-effort structured telemetry for existing WetterNah producers.
++
++No network calls, dispatch, scheduling, data writes or QC changes. Missing or
++invalid optional dispatcher input is explicit unknown evidence, not an import
++failure. Never emit secrets or a raw environment dump.
++"""
++import argparse
++from datetime import datetime, timezone
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++
++WORKFLOWS={'mobile-radar.yml','mobile-observations.yml','mobile-live.yml'}
++PRODUCTS={'mobile-radar-ry','mobile-radar-history','mobile-live-data','mobile-live-history'}
++REF=re.compile(r'[0-9a-f]{40}')
++MAX_HASH_BYTES=32*1024*1024
++
++def enabled():
++    return os.environ.get('WEATHER_QA_ACTIVE')=='1'
++
++def utc_now():
++    return datetime.now(timezone.utc).isoformat()
++
++def optional_context(workflow,slot,tick,event):
++    if not slot and not tick:return None,None,'unassigned-legacy'
++    if workflow not in WORKFLOWS or event!='workflow_dispatch' or not slot or not tick:
++        return None,None,'invalid'
++    try:
++        dt=datetime.strptime(slot,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
++        valid=dt.strftime('%Y-%m-%dT%H:%M:%SZ')==slot and int(dt.timestamp())%300==0
++        expected='weather-pipeline-v1/'+slot+'/'+workflow
++        if valid and tick==expected:return slot,tick,'claimed-not-independently-verified'
++    except (ValueError,TypeError,OverflowError):pass
++    return None,None,'invalid'
++
++def env_int(name):
++    v=os.environ.get(name,'')
++    return int(v) if v.isascii() and v.isdigit() and len(v)<=20 else None
++
++def context():
++    workflow=os.environ.get('WEATHER_QA_WORKFLOW','')
++    event=os.environ.get('GITHUB_EVENT_NAME','')
++    slot,tick,status=optional_context(workflow,os.environ.get('WEATHER_QA_SLOT_UTC',''),
++                                     os.environ.get('WEATHER_QA_TICK_ID',''),event)
++    h=os.environ.get('GITHUB_SHA','')
++    return dict(schema=1,workflow=workflow if workflow in WORKFLOWS else None,
++                run_id=env_int('GITHUB_RUN_ID'),run_attempt=env_int('GITHUB_RUN_ATTEMPT'),
++                head_sha=h if REF.fullmatch(h) else None,githubevent=event if event in
++                ('workflow_dispatch','schedule','push') else None,slot_utc=slot,tick_id=tick,
++                context_status=status)
++
++def digest_bytes(value):
++    if not enabled():return None
++    try:return hashlib.sha256(value).hexdigest()
++    except Exception:return None
++
++def file_sha(path):
++    if not enabled():return None
++    try:
++        p=Path(path)
++        if p.stat().st_size>MAX_HASH_BYTES:return None
++        h=hashlib.sha256();count=0
++        with p.open('rb') as f:
++            while True:
++                block=f.read(1024*1024)
++                if not block:break
++                count+=len(block)
++                if count>MAX_HASH_BYTES:return None
++                h.update(block)
++        return h.hexdigest()
++    except Exception:return None
++
++def emit(event,**facts):
++    if not enabled():return
++    try:
++        # Fixed caller-supplied public meteorological facts only.
++        payload={**facts,**context(),'event':event,'observed_at':utc_now()}
++        print('WETTERNAH_QA '+json.dumps(payload,separators=(',',':'),allow_nan=False),flush=True)
++    except Exception:
++        # Telemetry must not obstruct the original weather workflow.
++        try:print('WETTERNAH_QA unavailable: event serialization failed',flush=True)
++        except Exception:pass
++
++def publish(product,ref,previous,artifact,status,confirmed_at=None):
++    if not enabled():return
++    digest=file_sha(artifact)
++    ok=(product in PRODUCTS and bool(REF.fullmatch(ref)) and
++        (not previous or bool(REF.fullmatch(previous))) and
++        status in ('push-confirmed','unchanged') and digest is not None)
++    if not ok:
++        emit('qa_publication',product=product if product in PRODUCTS else None,status='unknown',
++             reason='invalid local artifact or immutable reference')
++        return
++    # Called only after original successful push, or exact unchanged comparison.
++    # This is confirmation time, not provider availableAt or independent API evidence.
++    emit('qa_publication',product=product,status=status,ref=ref,previous_ref=previous or None,
++         artifact_name=Path(artifact).name,artifact_sha256=digest,
++         push_confirmed_at=confirmed_at if status=='push-confirmed' else None,
++         independent_manifest_verified=False)
++
++def main():
++    parser=argparse.ArgumentParser(description=__doc__)
++    sub=parser.add_subparsers(dest='command',required=True)
++    sub.add_parser('context')
++    p0=sub.add_parser('prior');p0.add_argument('--product',required=True);p0.add_argument('--ref',required=True)
++    p=sub.add_parser('publish')
++    p.add_argument('--product',required=True);p.add_argument('--ref',required=True)
++    p.add_argument('--previous',default='');p.add_argument('--artifact',required=True)
++    p.add_argument('--status',choices=('push-confirmed','unchanged'),required=True)
++    a=parser.parse_args()
++    if a.command=='context':emit('qa_dispatch_context')
++    elif a.command=='prior':
++        emit('qa_previous_ref', product=a.product if a.product in PRODUCTS else None,
++             status='retained' if REF.fullmatch(a.ref) else 'unknown',
++             ref=a.ref if REF.fullmatch(a.ref) else None)
++    else:
++        # Capture confirmation clock before reading/hashing the local artifact.
++        publish(a.product,a.ref,a.previous,a.artifact,a.status,utc_now())
++
++if __name__=='__main__':main()

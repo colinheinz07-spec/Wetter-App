@@ -1,0 +1,12 @@
+PASS: three existing YAML workflow schemas, optional blank inputs, unchanged schedule/push/job structure; bash -n; Python compile
+PASS: legacy manual/schedule context, valid/invalid claims, nonfatal telemetry, exact local artifact SHA, unchanged not push, push not independent consumer proof
+PASS: RY stubbed single fetched input, byte-identical old/new output, exact hash events
+PASS: RUC mocked no-new branch unchanged, no output/download, explicit nominal source outcome
+PASS: history mocked single fetched input, identical decoded history/rolling ledger, explicit partial source identity
+PASS: inert patch applies to exact 6 original files and reproduces all 7 reviewed draft files byte-for-byte; SHA256 82f7a194d0d38552331182512c0f89cca2a2d7be7148b88e2809eab8dba42983
+PASS: 7 genuine historical jobs, 6 logged push confirmations matched to later immutable artifacts, no false slot/source/UI proof
+PASS: legacy optional context, exact prospective correlation, duplicate/late/wrong slots, nominal identity unknown, no fake consumer proof
+PASS: independent UTC opportunity denominator, known outage vs checked, immutable proof, stale label, retry, monitor gap, no duplicates, late and pending source SLA
+PASS: missing publication time, wrong UI artifact, prior source cohort, forecast/observed distinction
+PASS: model analysis provenance separate from direct observation/forecast
+PASS: actual draft logger JSON is accepted by pure correlation adapter; worker proof required; legacy/invalid stays unassigned
