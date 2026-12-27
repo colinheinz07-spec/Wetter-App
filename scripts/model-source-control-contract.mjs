@@ -18,6 +18,12 @@ const addLane=(lanes,workflow,p,slot)=>{
  const lane=lanes.get(key);
  if(lane.candidateRun!==run||lane.minimumLead!==(p.analysis?0:p.lead))throw Error('conflicting product definition');
  lane.paths.push(p.path);
+ // The publication manifest minimum and exact producer source coverage are
+ // not always the same: hail is analysis-like in the coordinator but its
+ // source product requires all 0..27 leads; ICON hourly/point can extend
+ // the same-cycle 28-step prefix through +48.
+ lane.sourceMinLead=workflow==='ruc-hail.yml'?27:((workflow==='icon-hourly.yml'||workflow==='native-points.yml')&&p.id==='icon-eu'&&run%(6*HOUR)!==0?48:lane.minimumLead);
+ lane.sourceMaxLead=workflow==='icon-hourly.yml'||workflow==='native-points.yml'?48:workflow==='native-maps.yml'&&p.id==='ifs-short-de'?144:lane.sourceMinLead;
 };
 export function sourceControlPlan(slot){
  if(!tick(slot))throw Error('invalid source slot');
@@ -42,7 +48,7 @@ export function readControlArtifact({bytes,trustedRunId,now,slot}={}){
  // the intent remains authoritative and reservations cannot be retried.
  if(typeof bytes!=='string'||Buffer.byteLength(bytes)>MAX||Buffer.byteLength(bytes)<1||!Number.isSafeInteger(trustedRunId)||trustedRunId<=0||!intTime(now)||!tick(slot)||slot>now)return decision('state_unavailable');
  let v;try{v=JSON.parse(bytes)}catch{return decision('state_invalid')}
- if(v?.schema!==1||v.owner!== 'colinheinz07-spec/Wetter-App'||v.workflow!=='model-hourly.yml'||v.runId!==trustedRunId||!tick(v.slot)||v.slot>=slot||!intTime(v.createdAt)||v.createdAt<v.slot||v.createdAt>now||!v.cooldown||typeof v.cooldown!=='object'||Array.isArray(v.cooldown)||Object.keys(v.cooldown).sort().join(',')!==[...providers].sort().join(',')||providers.some(p=>v.cooldown[p]!==null&&!intTime(v.cooldown[p]))||!Array.isArray(v.attempts)||v.attempts.length>MAX_ATTEMPTS)return decision('state_invalid');
+ if(v?.schema!==1||v.owner!== 'colinheinz07-spec/Wetter-App'||v.workflow!=='model-hourly.yml'||v.runId!==trustedRunId||!tick(v.slot)||v.slot>=slot||!intTime(v.createdAt)||v.createdAt<v.slot||v.createdAt>now||now-v.createdAt>24*HOUR||!v.cooldown||typeof v.cooldown!=='object'||Array.isArray(v.cooldown)||Object.keys(v.cooldown).sort().join(',')!==[...providers].sort().join(',')||providers.some(p=>v.cooldown[p]!==null&&!intTime(v.cooldown[p]))||!Array.isArray(v.attempts)||v.attempts.length>MAX_ATTEMPTS)return decision('state_invalid');
  const lanes=new Set(sourceControlPlan(slot).lanes.map(l=>l.key));
  if(v.attempts.some(a=>!validAttempt(a,lanes,now))||new Set(v.attempts.map(keyOf)).size!==v.attempts.length)return decision('state_invalid');
  // Discard extra metadata rather than propagate unbounded arbitrary fields.
@@ -52,19 +58,19 @@ export function readControlArtifact({bytes,trustedRunId,now,slot}={}){
 export function sourceImportPreflight({priorArtifact,slot,now,laneKey,resolution,lead,manifestState,activeLanes,expectedInventory,observedInventory}){
  if(!tick(slot)||!intTime(now)||now<slot||now-slot>=TICK)return decision('slot_expired');
  const lane=sourceControlPlan(slot).lanes.find(l=>l.key===laneKey);
- if(!lane||!modes.has(resolution)||!Number.isInteger(lead)||lead<lane.minimumLead||lead>384)return decision('invalid_lane');
+ if(!lane||!modes.has(resolution)||!Number.isInteger(lead)||lead<lane.sourceMinLead||lead>lane.sourceMaxLead)return decision('invalid_lane');
  const nativeIFS=lane.workflow==='native-maps.yml'&&lane.product.startsWith('ifs');
  if(nativeIFS?!['0.1','0.25'].includes(resolution):(lane.kind==='native'||lane.kind==='analysis'?resolution!=='native':resolution!=='compact'))return decision('invalid_resolution');
  if(lane.product.startsWith('ifs-short')&&lane.workflow==='native-maps.yml'){
   const terminal=lane.product.endsWith('-de')?144:90;
   if(lead>terminal||lead%3)return decision('invalid_short_coverage');
- }else if(lead!==lane.minimumLead)return decision('invalid_coverage');
- if(manifestState==='preferred_upgrade'&&(!nativeIFS||resolution!=='0.1')||manifestState==='short_prefix_upgrade'&&(!nativeIFS||!lane.product.startsWith('ifs-short')))return decision('invalid_upgrade');
+ }else if(lead<lane.sourceMinLead||lead>lane.sourceMaxLead)return decision('invalid_coverage');
+ if(manifestState==='preferred_upgrade'&&(!nativeIFS||resolution!=='0.1')||manifestState==='short_prefix_upgrade'&&(!nativeIFS||!lane.product.startsWith('ifs-short'))||manifestState==='hourly_prefix_upgrade'&&!['icon-hourly.yml','native-points.yml'].includes(lane.workflow))return decision('invalid_upgrade');
  const read=readControlArtifact({...priorArtifact,now,slot});if(read.state!=='state_verified')return decision(read.state);
  const stateData=read.stateData;
  const backoff=stateData.cooldown[lane.provider];
  if(backoff!==null&&(!intTime(backoff)||backoff>now))return decision('provider_backoff');
- if(!['missing','behind','preferred_upgrade','short_prefix_upgrade'].includes(manifestState))return decision(manifestState==='current'?'publication_current':'publication_unknown');
+ if(!['missing','behind','preferred_upgrade','short_prefix_upgrade','hourly_prefix_upgrade'].includes(manifestState))return decision(manifestState==='current'?'publication_current':'publication_unknown');
  if(!(activeLanes instanceof Set))return decision('unknown_active_lanes');
  if(activeLanes.has(lane.key))return decision('lane_already_active');
  // expectedInventory must be derived from the exact importer's field/lead
