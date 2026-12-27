@@ -8,18 +8,29 @@ on:
         required: true
         type: string
       mode:
-        description: 'Mandatory hourly, targeted native-model recovery, or explicit draft read-only metadata measurement'
+        description: 'Mandatory hourly, targeted native-model recovery, or explicit draft read-only metadata/audit measurement'
         required: false
         type: choice
         default: hourly
-        options: [hourly, source_probe, dry_run]
+        options: [hourly, source_probe, dry_run, source_audit]
       probe_products:
         description: 'JSON list of targeted native model products, source mode only'
         required: false
         type: string
         default: '[]'
+      audit_sequence:
+        description: 'Draft source audit sequence (1 = bootstrap, 2/3 = consecutive continuation)'
+        required: false
+        type: choice
+        default: '1'
+        options: ['1', '2', '3']
+      audit_prior_run_id:
+        description: 'Exact preceding successful audit workflow run ID; empty for first slot'
+        required: false
+        type: string
+        default: ''
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/source-progress-ledger.mjs','scripts/source-dry-run.mjs','scripts/test-source-dry-run.mjs','scripts/source-http-metadata.mjs','scripts/model-readonly-dry-run.mjs','scripts/test-source-http-metadata.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/source-progress-ledger.mjs','scripts/source-dry-run.mjs','scripts/test-source-dry-run.mjs','scripts/source-http-metadata.mjs','scripts/model-readonly-dry-run.mjs','scripts/test-source-http-metadata.mjs','scripts/source-audit-checkpoint.mjs','scripts/source-audit-artifact.py','scripts/model-source-audit.mjs','scripts/test-source-audit.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -46,6 +57,10 @@ jobs:
       - run: python scripts/test-native-gfs-schedule.py
       - run: node scripts/test-source-dry-run.mjs
       - run: node scripts/test-source-http-metadata.mjs
+        if: github.event_name == 'pull_request'
+      - run: node scripts/test-source-audit.mjs
+        if: github.event_name == 'pull_request'
+      - run: python scripts/source-audit-artifact.py offline
         if: github.event_name == 'pull_request'
       # One approved, exact PR synchronize only; never hourly or source mode.
       - name: Confirm one-off authenticated prior-run artifact state
@@ -105,9 +120,37 @@ jobs:
         env:
           MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
           MODEL_MODE: ${{ inputs.mode }}
+      # Explicit draft-only audit sequence, not a production control state.
+      - name: Verify exact prior audit-only checkpoint or explicit bootstrap
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: python scripts/source-audit-artifact.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
+      - name: Measure bounded audit metadata with no control authority
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: node scripts/model-source-audit.mjs
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
+          AUDIT_SEQUENCE: ${{ inputs.audit_sequence }}
+          AUDIT_PRIOR_RUN_ID: ${{ inputs.audit_prior_run_id }}
+      - name: Upload one immutable audit-only checkpoint (one day)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'source_audit' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1, official Node 24
+        with:
+          name: wetternah-source-audit-v1-${{ inputs.audit_sequence }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/wetternah-source-audit/checkpoint.json
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+          archive: true
   coordinate:
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'dry_run'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'dry_run' && inputs.mode != 'source_audit'
     permissions:
       contents: read
       actions: write

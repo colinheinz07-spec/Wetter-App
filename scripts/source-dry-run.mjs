@@ -2,14 +2,23 @@
 // Each transport method is ONE bounded metadata request; no POST,
 // no live URLs fetched here, no decoder/publication change.
 import {sourceControlPlan} from './model-source-control-contract.mjs';
-import {dwdExpectedMetadata,parseDwdDirectory,dwdMetadataCoverage} from './dwd-source-metadata.mjs';
+import {dwdExpectedMetadata,dwdDirectory,parseDwdDirectory,dwdMetadataCoverage} from './dwd-source-metadata.mjs';
 import {ecmwfExpected,gfsExpected,indexAndObject,ecmwfIndex,gfsIndex} from './paired-source-metadata.mjs';
 import {readProgressArtifact,makeProgressArtifact,openSharedProgress,addCheckedMetadata,finishSharedProgress,progressHas,expectedIdentity} from './source-progress-ledger.mjs';
+import {makeAuditCheckpoint} from './source-audit-checkpoint.mjs';
 const TICK=300000,HOUR=3600000,MAX_CALLS=60,MAX_WALL=90000;
 const range=(min,max,step=1)=>Array.from({length:Math.floor((max-min)/step)+1},(_,i)=>min+i*step);
 const groupOf=e=>e.provider==='NOAA'?'NOAA/'+e.path.slice(0,e.path.lastIndexOf('/')):'ECMWF/'+e.path.slice(0,e.path.lastIndexOf('/'));
 const isIFS=l=>l.product.startsWith('ifs')&&l.workflow==='native-maps.yml';
-export function dryRunPlan(slot){
+export function epsAuditExpected(run){
+ // Exact URL convention from Mobile scripts/select-mobile-eps-cycle.py:
+ // 20 member directories, two leads (6,12), plus shared D2 coords at +0.
+ const cycle=encodeURIComponent(new Date(run).toISOString().slice(0,16)),base='https://opendata.dwd.de/weather/nwp/v1/m/icon-d2-eps/p/T_2M/r/'+cycle+'/e/';
+ const coords=['CLON','CLAT'].map(field=>({url:dwdDirectory('icon-d2',field,run),leads:[0]}));
+ const members=Array.from({length:20},(_,i)=>({url:base+String(i+1).padStart(2,'0')+'/s/',leads:[6,12]}));
+ return [...coords,...members];
+}
+export function dryRunPlan(slot,{includeEPS=false}={}){
  const source=sourceControlPlan(slot),dirs=new Map(),groups=new Map(),lanes=[];
  for(const lane of source.lanes){
   const variants=[];
@@ -30,23 +39,26 @@ export function dryRunPlan(slot){
   }
   lanes.push({...lane,variants});
  }
- return {slot,lanes,dirs:[...dirs.values()],groups:[...groups.values()].map(g=>({...g,entries:[...g.entries.values()].sort((a,b)=>a.lead-b.lead||(a.path<b.path?-1:a.path>b.path?1:0))})),eps:{...source.eps,providerCheck:'not_checked_separate_existing_EPS_selector',cadenceManifestCheck:'not_performed_by_this_adapter'}};
+ const epsDirs=includeEPS?epsAuditExpected(source.eps.candidateRun):[];
+ for(const d of epsDirs)if(!dirs.has(d.url))dirs.set(d.url,{url:d.url,provider:'DWD',eps:true});
+ return {slot,lanes,dirs:[...dirs.values()],groups:[...groups.values()].map(g=>({...g,entries:[...g.entries.values()].sort((a,b)=>a.lead-b.lead||(a.path<b.path?-1:a.path>b.path?1:0))})),eps:{...source.eps,providerCheck:includeEPS?'audit_separate_42_expected_metadata_objects':'not_checked_separate_existing_EPS_selector',cadenceManifestCheck:'not_performed_by_this_adapter',expectedDirs:epsDirs}};
 }
 const result=(state,extra={})=>({state,...extra});
-export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.now(),transport,maxCalls=MAX_CALLS,maxWall=MAX_WALL,readOnlyBootstrap=false}={}){
+export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.now(),transport,maxCalls=MAX_CALLS,maxWall=MAX_WALL,readOnlyBootstrap=false,audit=null}={}){
  const started=clock();
  if(!Number.isSafeInteger(slot)||started<slot||started-slot>=TICK||!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>MAX_CALLS||!Number.isInteger(maxWall)||maxWall<1||maxWall>MAX_WALL||!transport||typeof transport.directory!=='function'||typeof transport.catalog!=='function'||typeof transport.index!=='function')return result('invalid_dry_run');
- if(readOnlyBootstrap!==false&&readOnlyBootstrap!==true||readOnlyBootstrap&&priorArtifact!=null)return result('invalid_dry_run',{requests:0});
+ if(readOnlyBootstrap!==false&&readOnlyBootstrap!==true||readOnlyBootstrap&&priorArtifact!=null||audit!=null&&(readOnlyBootstrap||priorArtifact!=null||!['audit_bootstrap','audit_prior_verified_read_only'].includes(audit.state)||audit.slot!==slot||audit.runId!==runId||audit.reservationAuthority!==false))return result('invalid_dry_run',{requests:0});
+ const auditOnly=audit!==null;
  // An explicit one-shot read-only bootstrap is NOT a trusted state and
  // must never invoke serialization/reservation/dispatch. It only measures
  // metadata from scratch; production callers still fail closed.
- const prior=readOnlyBootstrap?{state:'ephemeral_read_only',stateData:{progress:[],cooldown:{DWD:null,ECMWF:null,NOAA:null}}}:readProgressArtifact({...priorArtifact,slot,now:started});
- if(!readOnlyBootstrap){
+ const prior=auditOnly?{state:'audit_read_only',stateData:{progress:audit.progress,cooldown:audit.cooldown}}:readOnlyBootstrap?{state:'ephemeral_read_only',stateData:{progress:[],cooldown:{DWD:null,ECMWF:null,NOAA:null}}}:readProgressArtifact({...priorArtifact,slot,now:started});
+ if(!readOnlyBootstrap&&!auditOnly){
   if(prior.state!=='state_verified')return result(prior.state,{requests:0});
   const pre=makeProgressArtifact({prior,runId,slot,now:started,progress:[]});
   if(pre.state!=='state_serialized')return result(pre.state,{requests:0});
  }
- const plan=dryRunPlan(slot),deadline=Math.min(started+maxWall,slot+TICK-1),blocked=new Set(),cooldown={},logs=[],directories=new Map(),opened=new Map();
+ const plan=dryRunPlan(slot,{includeEPS:auditOnly}),deadline=Math.min(started+maxWall,slot+TICK-1),blocked=new Set(),cooldown={},logs=[],directories=new Map(),opened=new Map();
  let calls=0,stopped=null;
  const stoppedProvider=provider=>blocked.has(provider)||(prior.stateData.cooldown[provider]??0)>clock();
  async function call(provider,kind,key,fn){
@@ -144,13 +156,13 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
    const evidence=parse(e,x.origin,{requestedUrl:x.indexUrl,finalUrl:r.finalUrl,dataUrl:current.dataUrl,body:r.body,indexSize:current.indexSize,dataSize:current.dataSize});
    const accepted=addCheckedMetadata(p,e,{...evidence,indexSize:current.indexSize,dataSize:current.dataSize},clock());
    if(!readOnlyBootstrap&&accepted.state==='metadata_recorded'){
-    const cap=makeProgressArtifact({prior,runId,slot,now:clock(),cooldown,progress:gatherProgress(clock())});
-    if(cap.state!=='state_serialized'){stopped=cap.state;break;}
+    const cap=auditOnly?makeAuditCheckpoint(audit,{now:clock(),cooldown,progress:gatherProgress(clock())}):makeProgressArtifact({prior,runId,slot,now:clock(),cooldown,progress:gatherProgress(clock())});
+    if(!['state_serialized','audit_checkpoint_serialized'].includes(cap.state)){stopped=cap.state;break;}
    }
   }
  }
  const finished=clock(),progress=readOnlyBootstrap?[]:gatherProgress(finished);
- const artifact=readOnlyBootstrap?{state:'ephemeral_read_only'}:makeProgressArtifact({prior,runId,slot,now:finished,cooldown,progress});
+ const artifact=auditOnly?makeAuditCheckpoint(audit,{now:finished,cooldown,progress}):readOnlyBootstrap?{state:'ephemeral_read_only'}:makeProgressArtifact({prior,runId,slot,now:finished,cooldown,progress});
  const lanes=plan.lanes.map(l=>{
   const variants=l.variants.map(v=>{
    if(v.dwd){
@@ -164,5 +176,17 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
   const relevant=logs.filter(x=>x.provider===l.provider&&(l.provider==='DWD'?l.variants.some(v=>v.dwd?.dirs.some(d=>d.url===x.key)||v.dwd?.optional.some(o=>o.url.startsWith(x.key))):l.variants.some(v=>x.key===v.group||v.entries?.some(e=>e.path===x.key))));
   return {lane:l.key,provider:l.provider,candidateRun:l.candidateRun,firstCheckStartedAt:relevant.length?relevant[0].startedAt:null,lastCheckFinishedAt:relevant.length?relevant.at(-1).finishedAt:null,providerBlocked:stoppedProvider(l.provider),variants};
  });
- return result(artifact.state==='state_serialized'||readOnlyBootstrap?'dry_run_metadata_only':artifact.state,{stateMode:readOnlyBootstrap?'untrusted_ephemeral_no_reservation_authority':'verified_test_checkpoint',reservationAuthority:false,startedAt:started,finishedAt:finished,requests:calls,stopped,logs,lanes,eps:plan.eps,progressArtifact:artifact.state==='state_serialized'?artifact.bytes:null,dispatch:false});
+ let eps={...plan.eps,expectedDirs:undefined};
+ if(auditOnly){
+  let present=0,pending=0,unknown=0;
+  const observed=logs.filter(x=>plan.eps.expectedDirs.some(d=>d.url===x.key));
+  for(const d of plan.eps.expectedDirs)for(const lead of d.leads){
+   const parsed=directories.get(d.url),log=observed.find(x=>x.key===d.url);
+   if(parsed){parsed.rows.some(r=>r.lead===lead)?present++:pending++;}
+   else if(log?.status===404)pending++;
+   else unknown++;
+  }
+  eps={...eps,providerCheck:present===42?'complete_metadata_inventory':unknown?'provider_metadata_unknown_or_partial':'pending_metadata_inventory',expectedObjects:42,namedObjectsPresent:present,pendingObjects:pending,unknownObjects:unknown,firstCheckStartedAt:observed[0]?.startedAt??null,lastCheckFinishedAt:observed.at(-1)?.finishedAt??null,existingEPSSelectorStillAuthoritative:true,metadataOnly:true};
+ }
+ return result(artifact.state==='state_serialized'||artifact.state==='audit_checkpoint_serialized'||readOnlyBootstrap?'dry_run_metadata_only':artifact.state,{stateMode:auditOnly?audit.state+'_no_reservation_authority':readOnlyBootstrap?'untrusted_ephemeral_no_reservation_authority':'verified_test_checkpoint',reservationAuthority:false,startedAt:started,finishedAt:finished,requests:calls,stopped,logs,lanes,eps,progressArtifact:artifact.state==='state_serialized'?artifact.bytes:null,auditCheckpoint:artifact.state==='audit_checkpoint_serialized'?artifact.bytes:null,dispatch:false});
 }

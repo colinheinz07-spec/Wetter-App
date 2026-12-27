@@ -22,7 +22,7 @@ export function officialMetadataURL(provider,url,method='GET'){
  if(!official.includes(provider)||!['GET','HEAD'].includes(method)||typeof url!=='string'||url.length>600)return false;
  let u;try{u=new URL(url)}catch{return false}
  if(u.protocol!=='https:'||u.port||u.username||u.password||u.hash)return false;
- if(provider==='DWD')return method==='GET'&&u.origin==='https://opendata.dwd.de'&&!u.search&&/^\/weather\/nwp\/v1\/m\/icon-(?:d2(?:-ruc)?|eu)\/p\/[A-Z0-9_]+\/r\/\d{4}-\d{2}-\d{2}T\d{2}%3A00\/s\/$/.test(u.pathname)&&url===u.href;
+ if(provider==='DWD')return method==='GET'&&u.origin==='https://opendata.dwd.de'&&!u.search&&(/^\/weather\/nwp\/v1\/m\/icon-(?:d2(?:-ruc)?|eu)\/p\/[A-Z0-9_]+\/r\/\d{4}-\d{2}-\d{2}T\d{2}%3A00\/s\/$/.test(u.pathname)||/^\/weather\/nwp\/v1\/m\/icon-d2-eps\/p\/T_2M\/r\/\d{4}-\d{2}-\d{2}T\d{2}%3A00\/e\/(?:0[1-9]|1\d|20)\/s\/$/.test(u.pathname))&&url===u.href;
  if(provider==='ECMWF'){
   // First measurement checks the official primary only. No automatic
   // fallback/mirror retry; a missing primary is not all-mirror absence.

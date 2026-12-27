@@ -43,7 +43,7 @@ export function parseDwdDirectory({requestedUrl,finalUrl,body}={}){
  // separately; do not silently use a different run, field, or mirror.
  if(typeof requestedUrl!=='string'||requestedUrl!==finalUrl||!requestedUrl.startsWith(ROOT))return {state:'invalid_identity'};
  let path;try{path=decodeURIComponent(new URL(requestedUrl).pathname);}catch{return {state:'invalid_identity'}}
- if(!/^\/weather\/nwp\/v1\/m\/icon-(?:d2(?:-ruc)?|eu)\/p\/[A-Z0-9_]+\/r\/\d{4}-\d{2}-\d{2}T\d{2}:00\/s\/$/.test(path))return {state:'invalid_identity'};
+ if(!/^\/weather\/nwp\/v1\/m\/icon-(?:d2(?:-ruc)?|eu)\/p\/[A-Z0-9_]+\/r\/\d{4}-\d{2}-\d{2}T\d{2}:00\/s\/$/.test(path)&&!/^\/weather\/nwp\/v1\/m\/icon-d2-eps\/p\/T_2M\/r\/\d{4}-\d{2}-\d{2}T\d{2}:00\/e\/(?:0[1-9]|1\d|20)\/s\/$/.test(path))return {state:'invalid_identity'};
  if(typeof body!=='string'||Buffer.byteLength(body)>131072) return {state:'invalid_listing'};
  const match=/^<html>\s*<head><title>Index of ([^<]+)<\/title><\/head>\s*<body>\s*<h1>Index of ([^<]+)<\/h1><hr><pre><a href="\.\.\/">\.\.\/<\/a>\s*([\s\S]*?)<\/pre><hr><\/body>\s*<\/html>\s*$/.exec(body);
  if(!match)return {state:'invalid_listing'};
