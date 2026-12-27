@@ -129,18 +129,32 @@ export function createOfficialMetadataTransport({fetcher=fetch,clock=()=>Date.no
  }
  return {directory,catalog,index,canVerifyObjectMetadata:true,ledger:()=>({startedAt:started,finishedAt:clock(),requests:used,stopped,logs:[...logs],providerBlocked:[...blocked.keys()],primaryECMWFOnly:true})};
 }
+function namedCatalogCounts(items,catalogForecastNames,unrelatedObjectNames=0){
+ const indexNamesPresent=items.filter(x=>x.indexPresent).length,dataNamesPresent=items.filter(x=>x.dataPresent).length;
+ return {expectedPairs:items.length,indexNamesPresent,dataNamesPresent,namedPairsPresent:items.filter(x=>x.indexPresent&&x.dataPresent).length,expectedNamedObjectsPresent:indexNamesPresent+dataNamesPresent,catalogForecastNames,unrelatedObjectNames,metadataOnly:true};
+}
 export function parseECMWFListing(group,body){
  if(typeof body!=='string'||!body.endsWith('\n')||Buffer.byteLength(body)>maxBody.ecmwf)return {complete:false,items:[],catalogError:'truncated_or_size'};
- const names=new Set();
- for(const line of body.trimEnd().split(/\r?\n/)){
-  // Official text catalogue: one relative object filename per line.
-  if(!/^[A-Za-z0-9_.-]+\.(?:grib2|index)$/.test(line)||line.includes('..')||names.has(line))return {complete:false,items:[],catalogError:'malformed_or_duplicate_catalog'};
+ const first=group?.entries?.[0],stem=first?.path?.split('/').at(-1);
+ const id=/^(\d{14})-(?:0|[1-9]\d{0,2})h-(oper|enfo)-(fc|cf)(?:-(sfc|pl))?$/.exec(stem||'');
+ if(!id||group.entries.some(e=>e.provider!=='ECMWF'||e.run!==first.run||e.path.slice(0,e.path.lastIndexOf('/'))!==first.path.slice(0,first.path.lastIndexOf('/'))))return {complete:false,items:[],catalogError:'wrong_catalog_identity'};
+ const names=new Set(),seen=new Set();let unrelated=0;
+ for(const line of body.replace(/\r?\n$/,'').split(/\r?\n/)){
+  // Actual IFS 12Z 0.25 oper catalog (27 Dec 19:xxZ) contained only
+  // 20261227120000-360h-oper-tf.bufr. This is unrelated track metadata,
+  // not a forecast GRIB or index, and cannot satisfy any required object.
+  if(seen.has(line))return {complete:false,items:[],catalogError:'malformed_or_duplicate_catalog'};
+  seen.add(line);
+  if(first.path.includes('/ifs/0p25/oper/')&&id[2]==='oper'&&id[3]==='fc'&&!id[4]&&line===id[1]+'-360h-oper-tf.bufr'){unrelated++;continue;}
+  const f=/^(\d{14})-(0|[1-9]\d{0,2})h-(oper|enfo)-(fc|cf)(?:-(sfc|pl))?\.(grib2|index)$/.exec(line);
+  if(!f||f[1]!==id[1]||Number(f[2])>384||f[3]!==id[2]||f[4]!==id[3]||Boolean(f[5])!==Boolean(id[4]))return {complete:false,items:[],catalogError:'malformed_or_duplicate_catalog'};
   names.add(line);
  }
- return {complete:true,items:group.entries.map(e=>{
+ const items=group.entries.map(e=>{
   const pair=indexAndObject(e,ECMWF),i=pair.index.split('/').at(-1),d=pair.data.split('/').at(-1);
   return {path:e.path,provider:'ECMWF',origin:ECMWF,indexUrl:pair.index,dataUrl:pair.data,indexPresent:names.has(i),dataPresent:names.has(d),indexSize:null,dataSize:null,indexIdentity:null,dataIdentity:null};
- }),catalogKind:'names_only_no_stable_identities'};
+ });
+ return {complete:true,items,catalogKind:'names_only_no_stable_identities',catalogCounts:namedCatalogCounts(items,names.size,unrelated)};
 }
 function xmlText(s){
  if(typeof s!=='string'||s.includes('<')||s.includes('>')||/&(?!(amp|quot|apos|lt|gt);)/.test(s))throw Error('invalid_xml_entity');
@@ -159,9 +173,11 @@ export function parseNOAAListing(group,prefix,body){
    if(!key.startsWith(prefix)||objects.has(key)||!pos(size)||!(id||last))throw Error('invalid_or_duplicate_object');
    objects.set(key,{size,etag:id,lastModified:last});
   }
-  return {complete:true,items:group.entries.map(e=>{
+  const items=group.entries.map(e=>{
    const pair=indexAndObject(e,NOAA),i=objects.get(e.path+'.idx'),d=objects.get(e.path);
    return {path:e.path,provider:'NOAA',origin:NOAA,indexUrl:pair.index,dataUrl:pair.data,indexPresent:!!i,dataPresent:!!d,indexSize:i?.size??null,dataSize:d?.size??null,indexETag:i?.etag??null,dataETag:d?.etag??null,indexModified:i?.lastModified??null,dataModified:d?.lastModified??null,indexIdentity:i?.etag?'etag:'+i.etag:null,dataIdentity:d?.etag?'etag:'+d.etag:null};
-  }),catalogKind:'S3_complete_listing'};
+  });
+  const expectedNames=items.reduce((n,x)=>n+Number(x.indexPresent)+Number(x.dataPresent),0);
+  return {complete:true,items,catalogKind:'S3_complete_listing',catalogCounts:namedCatalogCounts(items,expectedNames,objects.size-expectedNames)};
  }catch(e){return {complete:false,items:[],catalogError:e.message};}
 }

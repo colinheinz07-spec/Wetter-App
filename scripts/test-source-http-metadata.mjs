@@ -8,11 +8,12 @@ import {parseDwdDirectory} from './dwd-source-metadata.mjs';
 import {officialMetadataURL,createOfficialMetadataTransport,parseECMWFListing,parseNOAAListing} from './source-http-metadata.mjs';
 import {validateDryRunContext,epsManifestStatus,readManifestSummary,runReadOnlyDryRun} from './model-readonly-dry-run.mjs';
 const read=n=>readFileSync(new URL('./fixtures/source-metadata/'+n,import.meta.url),'utf8');
-const dwd=read('icon-eu-20261227-15z-tot-prec.html'),ifs=read('ifs-short-20261227-06z-f090-sfc.index'),gfs=read('gfs-20261227-12z-f384.idx');
+const dwd=read('icon-eu-20261227-15z-tot-prec.html'),ifs=read('ifs-short-20261227-06z-f090-sfc.index'),gfs=read('gfs-20261227-12z-f384.idx'),tf=read('ifs-main-20261227-12z-oper-0p25-tf-catalog.txt');
 const sha=x=>createHash('sha256').update(x).digest('hex');
 assert.equal(sha(dwd),'84752aaf679ed585e87b732299d887af215b6bbc7450c2cfb69fabfa97b26f50');
 assert.equal(sha(ifs),'89ae7dc66ad4d41ad59399c89df499d2102eb656fe0c40b1158a6b2852efde6e');
 assert.equal(sha(gfs),'ebbb4c96d2f615e002139fe16911ccff03a3fdca2c312033e5d11089471296ca');
+assert.equal(Buffer.byteLength(tf),33);assert.equal(sha(tf),'3c0eaa8aa467505585370725699ec57d51e9e5720995b9b5e6c22c4b1f10eb5c');
 const H=3600000,T=300000,slot=Date.parse('2026-12-27T18:05:00Z'),now=slot+1000,run=Date.parse('2026-12-27T06:00:00Z');
 const D='https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/TOT_PREC/r/2026-12-27T15%3A00/s/';
 const e=ecmwfExpected({workflow:'native-maps.yml',product:'ifs-short-de',candidateRun:run},'0.1',90).entries.find(x=>x.lead===90&&x.part==='sfc');
@@ -28,15 +29,33 @@ for(const [p,u,m] of [['DWD',D.replace('https://','https://user@')],['DWD',D+'?x
 const elist=efile+'\n'+dfile+'\n';
 assert.equal(parseECMWFListing(eGroup,elist).complete,true);assert.equal(parseECMWFListing(eGroup,elist).items[0].indexSize,null);
 assert.equal(parseECMWFListing(eGroup,elist+efile+'\n').complete,false);assert.equal(parseECMWFListing(eGroup,elist.trim()).complete,false);assert.equal(parseECMWFListing(eGroup,'../'+efile+'\n').complete,false);
+
+// Actual HTTP200 provider response was only a 33-byte same-cycle tropical
+// track BUFR filename. This is unrelated to every expected forecast pair.
+const tfGroup={provider:'ECMWF',entries:ecmwfExpected({workflow:'native-maps.yml',product:'ifs-de',candidateRun:run+6*H},'0.25',360).entries};
+const tfParsed=parseECMWFListing(tfGroup,tf);
+assert.equal(tfParsed.complete,true);assert.equal(tfParsed.catalogCounts.expectedPairs,85);
+assert.equal(tfParsed.catalogCounts.catalogForecastNames,0);assert.equal(tfParsed.catalogCounts.unrelatedObjectNames,1);
+assert.equal(tfParsed.catalogCounts.expectedNamedObjectsPresent,0);assert.equal(tfParsed.catalogCounts.namedPairsPresent,0);
+assert.ok(tfParsed.items.every(x=>!x.indexPresent&&!x.dataPresent));
+assert.equal(parseECMWFListing(tfGroup,tf+tf).complete,false);
+assert.equal(parseECMWFListing(tfGroup,tf.replace('27120000','27000000')).complete,false);
+assert.equal(parseECMWFListing(tfGroup,tf.replace('360h','240h')).complete,false);
+assert.equal(parseECMWFListing(eGroup,tf).complete,false);
+const tp=indexAndObject(tfGroup.entries[0],e0),tfMixed=tf+tp.index.split('/').at(-1)+'\n'+tp.data.split('/').at(-1)+'\n';
+assert.equal(parseECMWFListing(tfGroup,tfMixed).catalogCounts.namedPairsPresent,1);
+assert.equal(parseECMWFListing(tfGroup,tfMixed).catalogCounts.expectedNamedObjectsPresent,2);
+assert.equal(parseECMWFListing(tfGroup,tfMixed.replace('20261227120000-0h-oper-fc.index','20261227000000-0h-oper-fc.index')).complete,false);
+
 const xmlObject=(k,size,id)=>'<Contents><Key>'+k+'</Key><LastModified>2026-12-27T17:10:36Z</LastModified><ETag>&quot;'+id+'&quot;</ETag><Size>'+size+'</Size><StorageClass>STANDARD</StorageClass></Contents>';
 const gdataSize=541700937;
 const xml=(items,flag='false',count=items.length)=>'<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>noaa-gfs-bdp-pds</Name><Prefix>'+prefix+'</Prefix><KeyCount>'+count+'</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>'+flag+'</IsTruncated>'+items.join('')+'</ListBucketResult>';
 const gi=xmlObject(g.path+'.idx',Buffer.byteLength(gfs),'index-etag'),gd=xmlObject(g.path,gdataSize,'data-etag');
-assert.equal(parseNOAAListing(gGroup,prefix,xml([gi,gd])).complete,true);
+const nparsed=parseNOAAListing(gGroup,prefix,xml([gi,gd]));assert.equal(nparsed.complete,true);assert.equal(nparsed.catalogCounts.namedPairsPresent,1);assert.equal(nparsed.catalogCounts.expectedNamedObjectsPresent,2);
 assert.equal(parseNOAAListing(gGroup,prefix,xml([gi,gd],'true')).complete,false);
 assert.equal(parseNOAAListing(gGroup,prefix,xml([gi,gi])).complete,false);assert.equal(parseNOAAListing(gGroup,prefix,xml([gi,gd],'false',3)).complete,false);
 assert.equal(parseNOAAListing(gGroup,prefix,'<!DOCTYPE x>'+xml([gi,gd])).complete,false);
-const missing=parseNOAAListing(gGroup,prefix,xml([gi]));assert.equal(missing.complete,true);assert.equal(missing.items[0].dataPresent,false);
+const missing=parseNOAAListing(gGroup,prefix,xml([gi]));assert.equal(missing.complete,true);assert.equal(missing.items[0].dataPresent,false);assert.equal(missing.catalogCounts.indexNamesPresent,1);assert.equal(missing.catalogCounts.dataNamesPresent,0);assert.equal(missing.catalogCounts.namedPairsPresent,0);
 let time=now,calls=[];
 function response(url,status,body='',headers={},method='GET'){
  const r=new Response(method==='HEAD'||[204,304].includes(status)?null:body,{status,headers:{...(status===200&&method!=='HEAD'?{'Content-Length':String(Buffer.byteLength(body))}:{}),...headers}});
@@ -95,5 +114,23 @@ const all=await runReadOnlyDryRun({env,event,clock:()=>time,fetcher:async(u,o)=>
 assert.equal(all.state,'read_only_metadata_measurement');assert.equal(all.dispatch,false);assert.equal(all.artifactPublished,false);assert.equal(all.source.stateMode,'untrusted_ephemeral_no_reservation_authority');assert.equal(all.source.progressArtifact,null);assert.equal(all.source.reservationAuthority,false);
 assert.equal(all.sourceRequests,37);assert.equal(all.manifestRequests,31);assert.equal(all.totalRequests,68);assert.equal(all.source.lanes.length,25);assert.equal(all.sourceHTTP.logs.length,all.sourceRequests);
 assert.equal(all.source.eps.providerCheck,'not_checked_separate_existing_EPS_selector');
+
+// Reproduce the actual 200/BUFR-only catalogue with no deep index request.
+// Latest 12Z long model remains pending despite a structurally valid listing.
+time=now;calls=[];
+const onlyTF=await runReadOnlyDryRun({env,event,clock:()=>time,fetcher:async(u,o)=>{assertFetch(u,o);return u==='https://data.ecmwf.int/forecasts/20261227/12z/ifs/0p25/oper/'?response(u,200,tf,{},o.method):response(u,404,'',{},o.method);}});
+const tfLog=onlyTF.source.logs.find(x=>x.key==='ECMWF/20261227/12z/ifs/0p25/oper');
+assert.equal(tfLog.catalogParseState,'parsed_complete_listing');assert.equal(tfLog.namedCounts.expectedNamedObjectsPresent,0);assert.equal(tfLog.namedCounts.unrelatedObjectNames,1);assert.equal(tfLog.catalogAcceptedPairs,0);
+assert.equal(onlyTF.source.lanes.find(x=>x.lane==='native-maps.yml/ifs-de').variants.find(x=>x.resolution==='0.25').state,'pending_metadata_inventory');
+assert.equal(onlyTF.source.logs.filter(x=>x.kind==='index').length,0);
+assert.equal(onlyTF.sourceHTTP.requests,37);
+assert.ok(onlyTF.source.logs.filter(x=>x.provider==='DWD').every(x=>x.parseState==='not_parsed_http_or_transport'));
+const slot15=Date.parse('2026-12-27T15:05:00Z'),env15={...env,MODEL_SLOT_UTC:new Date(slot15).toISOString()},event15={inputs:{mode:'dry_run',slot_utc:env15.MODEL_SLOT_UTC}};
+time=slot15+1000;calls=[];
+const parsedDWD=await runReadOnlyDryRun({env:env15,event:event15,clock:()=>time,fetcher:async(u,o)=>{assertFetch(u,o);return u===D?response(u,200,dwd,{},o.method):u.includes('/icon-d2/p/T_2M/')?response(u,200,'not a valid directory',{},o.method):response(u,404,'',{},o.method);}});
+const dl=parsedDWD.source.logs.find(x=>x.key===D);assert.equal(dl.status,200);assert.equal(dl.parseState,'parsed_directory');assert.equal(dl.parsedRows,52);assert.equal(dl.minLead,0);assert.equal(dl.maxLead,51);
+const badDWD=parsedDWD.source.logs.find(x=>x.key.includes('/icon-d2/p/T_2M/'));assert.equal(badDWD.status,200);assert.equal(badDWD.parseState,'invalid_listing');assert.equal(badDWD.parsedRows,null);
+assert.ok(!JSON.stringify(parsedDWD.source.logs).includes('not a valid directory'));
+
 const mixing=await dryRunMetadata({slot,runId:123,clock:()=>now,transport:{directory(){throw Error()},catalog(){throw Error()},index(){throw Error()}},readOnlyBootstrap:true,priorArtifact:{bytes:'{}',trustedRunId:1}});assert.equal(mixing.state,'invalid_dry_run');
 console.log('PASS mocked exact official directory/index samples, hard HTTP budgets/identity/redirect/blocked/size/expiry, manifest/EPS and isolated read-only event. No network or dispatch.');

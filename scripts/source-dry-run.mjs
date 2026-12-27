@@ -77,15 +77,20 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
  // in flight total; explicit block halts that provider immediately.
  for(const d of plan.dirs){
   const r=await call('DWD','directory',d.url,o=>transport.directory(d,o));
+  const log=!r.skipped&&logs.at(-1)?.key===d.url?logs.at(-1):null;
   if(r.status===200&&!r.error){
    const parsed=parseDwdDirectory({requestedUrl:d.url,finalUrl:r.finalUrl,body:r.body});
+   if(log){log.parseState=parsed.state;log.parsedRows=parsed.rows?.length??null;log.minLead=parsed.rows?.length?Math.min(...parsed.rows.map(x=>x.lead)):null;log.maxLead=parsed.rows?.length?Math.max(...parsed.rows.map(x=>x.lead)):null;}
    if(parsed.state==='parsed_directory')directories.set(d.url,parsed);
-  }
+  }else if(log){log.parseState='not_parsed_http_or_transport';log.parsedRows=null;}
+
  }
  for(const g of plan.groups){
   const r=await call(g.provider,'catalog',g.group,o=>transport.catalog(g,o));
   // Complete means provider response wasn't truncated/partial; names-only
   // entries remain useful in this slot but never resume cached index proof.
+  const log=!r.skipped&&logs.at(-1)?.key===g.group?logs.at(-1):null;
+  if(log){log.catalogParseState=r.status===200&&!r.error&&r.complete===true?'parsed_complete_listing':r.status===200&&!r.error?'catalog_unproven':'not_parsed_http_or_transport';log.namedCounts=r.catalogCounts??null;}
   if(r.status!==200||r.error||r.complete!==true||!Array.isArray(r.items))continue;
   const items=[];
   for(const x of r.items){
@@ -94,6 +99,7 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
    if(x.indexPresent===true&&x.dataPresent===true)items.push({...x,provider:g.provider});
   }
   const p=openSharedProgress({...g,listing:{state:'complete_catalog',items},prior:prior.stateData.progress.find(x=>x.group===g.group),now:clock()});
+  if(log){log.catalogAcceptedPairs=items.length;log.progressOpenState=p.state;}
   if(p.state==='progress_open')opened.set(g.group,p);
  }
  // Complete all discovery first, then fair round-robin one index at a time
