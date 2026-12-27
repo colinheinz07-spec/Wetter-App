@@ -109,7 +109,7 @@ with TemporaryDirectory() as work:
 print('PASS: explicit ICON map and point remap provenance without schema changes')
 
 # Exact same IFS cycle and resolution on official mirror; index offsets must
-# always point to the matching payload. Missing/rate-limited primary stays fail closed.
+# always point to the matching payload. All mirrors missing or an explicit limit stays fail closed.
 from http.client import RemoteDisconnected
 native_index=a['ecmwf_high_index']
 primary='https://data.ecmwf.int/forecasts/'
@@ -143,8 +143,8 @@ for status in (401,403,404,429):
     try:native_index({'file_base':native_base,'get':refused},cycle,360)
     except HTTPError as error:assert error.code==status
     else:raise AssertionError('Refused source was treated as successful')
-    assert len(calls)==1
-print('PASS: native IFS index transport failover preserves original payload and respects missing/rate-limited data')
+    assert len(calls)==(3 if status==404 else 1)
+print('PASS: native IFS exact official mirrors, all missing or rate-limited data stays fail closed')
 
 # A short cycle can grow, but cannot overwrite the long branch or offer
 # incomplete inventory. Check the release gate against both source horizons.

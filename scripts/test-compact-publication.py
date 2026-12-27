@@ -144,12 +144,19 @@ assert r()[0]['_base']==aws and calls==[original+'.index',google+'.index',aws+'.
 r,calls=mirror_case([record])
 assert r()[0]['_base']==original and len(calls)==1
 limits=Message();limits['Retry-After']='60'
-for e in [HTTPError('url',404,'missing',None,None),HTTPError('url',429,'limit',None,None),
+r,calls=mirror_case([HTTPError('url',404,'replication lag',None,None),record])
+assert r()[0]['_base']==google and len(calls)==2
+r,calls=mirror_case([HTTPError('url',404,'missing',None,None)]*3)
+try:r()
+except HTTPError as got:assert got.code==404
+else:raise AssertionError('Missing cycle accepted')
+assert len(calls)==3
+for e in [HTTPError('url',429,'limit',None,None),
           HTTPError('url',403,'auth',None,None),HTTPError('url',503,'retry',limits,None)]:
     r,calls=mirror_case([e])
     try:r()
     except HTTPError as got:assert got is e
-    else:raise AssertionError('Explicit provider limit or absence bypassed')
+    else:raise AssertionError('Explicit provider limit bypassed')
     assert len(calls)==1
 r,calls=mirror_case([http.client.RemoteDisconnected()]*3)
 try:r()
@@ -161,7 +168,7 @@ try:r()
 except json.JSONDecodeError:pass
 else:raise AssertionError('Malformed index accepted')
 assert len(calls)==1
-print('PASS: IFS combined index mirror recovery, exact origin offsets, bounded transient fallback, no rate-limit or absence bypass')
+print('PASS: IFS combined index mirror recovery, exact origin offsets, bounded transient fallback, no explicit rate-limit bypass, all origins absent fail closed')
 # Verify the actual wrapper hook used by both compact and native ingest:
 # combined IFS shares the paired index; unrelated AIFS remains unchanged.
 from types import SimpleNamespace

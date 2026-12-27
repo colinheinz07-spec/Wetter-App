@@ -68,3 +68,36 @@ for regional in (False,True):
 for mode in ('missing','incomplete'):assert run_case(True,True,mode,short=True)[0]=='IFSCyclePending'
 assert run_case(True,False,'transport',short=True)[0]=='HTTPError'
 print('PASS short cycle native/fallback complete prefixes, explicit distinct source product, no long branch, pending vs transport')
+
+# A PR smoke must still decode a real complete archived source within its
+# existing 48-hour budget; an unavailable newest inventory is not a decoder
+# failure. The productive selector must never soften its source/age rules,
+# and explicit access/rate limits or Retry-After always stop even in smoke.
+from collections import Counter
+import email.message
+for short in (False,True):
+ for kind in ('503','pending','disconnect','429','403','retryafter','retryafter404','all503'):
+  for smoke in (False,True):
+   reads=[];core={'temp2','wind'};new=short_cycle if short else cycle
+   old=new-dt.timedelta(hours=12)
+   def index(run,h):
+    reads.append((run,h))
+    if run==new or kind=='all503':
+     if kind=='pending':raise env['IFSCyclePending']('exhausted unverified split indexes')
+     if kind=='disconnect':raise OSError('remote disconnect')
+     headers=email.message.Message()
+     if kind.startswith('retryafter'):headers['Retry-After']='90'
+     raise urllib.error.HTTPError('source',int(kind) if kind.isdigit() else 404 if kind=='retryafter404' else 503,'',headers,None)
+    return list(core)
+   space={'index':index};exec('def frame(run,h):\n return None,index(run,h)',space)
+   api=dict(frame=space['frame'],selected=lambda r:[(None,(k,)) for k in r],CORE=core)
+   env=dict(dt=clock,urllib=urllib,time=SimpleNamespace(sleep=lambda _:None),MAX_AGE_HOURS={'ifs':19,'ifs-short':16})
+   exec(compile(ast.Module(body=[n for n in module.body if not isinstance(n,ast.FunctionDef) or n.name!='main'],type_ignores=[]),str(p),'exec'),env)
+   try:
+    result=env['choose_ready_native_ifs_short'](api,True,smoke=smoke,now=now) if short else env['choose_ready_native_ifs'](api,[0,3,240],smoke=smoke,now=lambda:now)
+    got=result[0] if short else result
+    assert smoke and kind in ('503','pending','disconnect') and got==old,(short,kind,smoke,got)
+   except (urllib.error.HTTPError,OSError,env['IFSCyclePending']):
+    assert not(smoke and kind in ('503','pending','disconnect')),(short,kind,smoke,reads)
+    if kind in ('429','403','retryafter','retryafter404') or not smoke:assert all(r==new for r,h in reads),reads
+print('PASS archived smoke-only transport recovery; strict production, denied/rate-limit/Retry-After, and no viable archive remain failures')

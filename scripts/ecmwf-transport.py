@@ -56,9 +56,9 @@ def get(url, offset=None, length=None, *, open_url=urllib.request.urlopen, wait=
 
 def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
     """Select a complete combined IFS index from one official origin.
-    Range offsets must never be reused at another origin.
-    Only exhausted transient primary failures permit a mirror; preserve rate
-    limits, lack of a new source cycle, and all publication validation gates.
+    Range offsets must never be reused at another origin. Replication lag (404)
+    and exhausted transient transport may use the official mirrors, not explicit
+    rate/access limits. All source and publication validation gates remain.
     """
     primary='https://data.ecmwf.int/forecasts/'
     if not base.startswith(primary) or '/ifs/0p25/' not in base:
@@ -66,6 +66,7 @@ def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
     suffix=base[len(primary):]
     origins=(base, 'https://storage.googleapis.com/ecmwf-open-data/'+suffix,
              'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/'+suffix)
+    unavailable=[]; missing=[]
     for position, origin in enumerate(origins):
         try:
             body=fetch(origin+'.index')
@@ -73,14 +74,14 @@ def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
             if position:print(f'IFS combined index recovered via {origin}.index',flush=True)
             return rows
         except urllib.error.HTTPError as error:
-            if (position==len(origins)-1 or error.code not in
-                    (408,500,502,503,504)+((404,) if position else ())):
+            if (error.headers and error.headers.get('Retry-After')) or error.code not in (404,408,500,502,503,504):
                 raise
-            if error.headers and error.headers.get('Retry-After') and retry_delay(error.headers,0,now)>0:
-                raise
-        except (OSError,http.client.IncompleteRead):
-            if position==len(origins)-1:
-                raise
+            (missing if error.code==404 else unavailable).append(error)
+        except (OSError,http.client.IncompleteRead) as error:
+            unavailable.append(error)
+    # Mixed transport errors and 404 are not proof that the run is absent.
+    if unavailable:raise unavailable[-1]
+    raise missing[-1]
 
 
 def load_ingester():
