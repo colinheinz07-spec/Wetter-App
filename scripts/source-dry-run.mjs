@@ -33,14 +33,19 @@ export function dryRunPlan(slot){
  return {slot,lanes,dirs:[...dirs.values()],groups:[...groups.values()].map(g=>({...g,entries:[...g.entries.values()].sort((a,b)=>a.lead-b.lead||(a.path<b.path?-1:a.path>b.path?1:0))})),eps:{...source.eps,providerCheck:'not_checked_separate_existing_EPS_selector',cadenceManifestCheck:'not_performed_by_this_adapter'}};
 }
 const result=(state,extra={})=>({state,...extra});
-export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.now(),transport,maxCalls=MAX_CALLS,maxWall=MAX_WALL}={}){
+export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.now(),transport,maxCalls=MAX_CALLS,maxWall=MAX_WALL,readOnlyBootstrap=false}={}){
  const started=clock();
  if(!Number.isSafeInteger(slot)||started<slot||started-slot>=TICK||!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>MAX_CALLS||!Number.isInteger(maxWall)||maxWall<1||maxWall>MAX_WALL||!transport||typeof transport.directory!=='function'||typeof transport.catalog!=='function'||typeof transport.index!=='function')return result('invalid_dry_run');
- const prior=readProgressArtifact({...priorArtifact,slot,now:started});
- if(prior.state!=='state_verified')return result(prior.state,{requests:0});
- // Ensure reservations alone fit before doing any work.
- const pre=makeProgressArtifact({prior,runId,slot,now:started,progress:[]});
- if(pre.state!=='state_serialized')return result(pre.state,{requests:0});
+ if(readOnlyBootstrap!==false&&readOnlyBootstrap!==true||readOnlyBootstrap&&priorArtifact!=null)return result('invalid_dry_run',{requests:0});
+ // An explicit one-shot read-only bootstrap is NOT a trusted state and
+ // must never invoke serialization/reservation/dispatch. It only measures
+ // metadata from scratch; production callers still fail closed.
+ const prior=readOnlyBootstrap?{state:'ephemeral_read_only',stateData:{progress:[],cooldown:{DWD:null,ECMWF:null,NOAA:null}}}:readProgressArtifact({...priorArtifact,slot,now:started});
+ if(!readOnlyBootstrap){
+  if(prior.state!=='state_verified')return result(prior.state,{requests:0});
+  const pre=makeProgressArtifact({prior,runId,slot,now:started,progress:[]});
+  if(pre.state!=='state_serialized')return result(pre.state,{requests:0});
+ }
  const plan=dryRunPlan(slot),deadline=Math.min(started+maxWall,slot+TICK-1),blocked=new Set(),cooldown={},logs=[],directories=new Map(),opened=new Map();
  let calls=0,stopped=null;
  const stoppedProvider=provider=>blocked.has(provider)||(prior.stateData.cooldown[provider]??0)>clock();
@@ -57,8 +62,9 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
   }catch{response={status:0,error:'transport_failure'}}
   finally{clearTimeout(timer)}
   const finish=clock(),status=Number.isInteger(response?.status)?response.status:0;
-  logs.push({provider,kind,key,startedAt:now,finishedAt:finish,status});
-  if([401,403,429].includes(status)||status>=500||status===0){
+  logs.push({provider,kind,key,startedAt:now,finishedAt:finish,status,error:response?.error??response?.catalogError??null});
+  if(response?.globalStop){stopped=response.error||'transport_global_stop';return {skipped:stopped,status};}
+  if(response?.stopProvider||[401,403,429].includes(status)||status>=500||status===0){
    blocked.add(provider);
    const defaultMs=status===401||status===403?15*60000:5*60000;
    const retry=Number.isSafeInteger(response?.retryAfterUntil)&&response.retryAfterUntil>=finish&&response.retryAfterUntil<=8640000000000000?response.retryAfterUntil:finish+defaultMs;
@@ -71,7 +77,7 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
  // in flight total; explicit block halts that provider immediately.
  for(const d of plan.dirs){
   const r=await call('DWD','directory',d.url,o=>transport.directory(d,o));
-  if(r.status===200){
+  if(r.status===200&&!r.error){
    const parsed=parseDwdDirectory({requestedUrl:d.url,finalUrl:r.finalUrl,body:r.body});
    if(parsed.state==='parsed_directory')directories.set(d.url,parsed);
   }
@@ -80,7 +86,7 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
   const r=await call(g.provider,'catalog',g.group,o=>transport.catalog(g,o));
   // Complete means provider response wasn't truncated/partial; names-only
   // entries remain useful in this slot but never resume cached index proof.
-  if(r.status!==200||r.complete!==true||!Array.isArray(r.items))continue;
+  if(r.status!==200||r.error||r.complete!==true||!Array.isArray(r.items))continue;
   const items=[];
   for(const x of r.items){
    const e=g.entries.find(e=>e.path===x?.path);if(!e)continue;
@@ -119,19 +125,26 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
    advance=true;const e=g.entries[i],x=p.byPath.get(e.path);
    // No index request until at least one full candidate variant's paired
    // object names are visible, and the catalog supplies actual sizes.
-   if(!Number.isSafeInteger(x.indexSize)||x.indexSize<=0||!Number.isSafeInteger(x.dataSize)||x.dataSize<=0)continue;
-   const r=await call(g.provider,'index',e.path,o=>transport.index(e,x,o));if(r.status!==200)continue;
+   if((!Number.isSafeInteger(x.indexSize)||x.indexSize<=0||!Number.isSafeInteger(x.dataSize)||x.dataSize<=0)&&!(g.provider==='ECMWF'&&transport.canVerifyObjectMetadata===true))continue;
+   const r=await call(g.provider,'index',e.path,o=>transport.index(e,x,o));if(r.status!==200||r.error)continue;
+   let current=x;
+   if(r.objectMetadata){
+    const y=r.objectMetadata;
+    if(y.path!==x.path||y.provider!==x.provider||y.origin!==x.origin||y.indexUrl!==x.indexUrl||y.dataUrl!==x.dataUrl||!Number.isSafeInteger(y.indexSize)||y.indexSize<=0||!Number.isSafeInteger(y.dataSize)||y.dataSize<=0)continue;
+    if(x.indexSize!=null&&x.indexSize!==y.indexSize||x.dataSize!=null&&x.dataSize!==y.dataSize||x.indexIdentity!=null&&x.indexIdentity!==y.indexIdentity||x.dataIdentity!=null&&x.dataIdentity!==y.dataIdentity)continue;
+    current=y;p.byPath.set(e.path,y);
+   }
    const parse=g.provider==='NOAA'?gfsIndex:ecmwfIndex;
-   const evidence=parse(e,x.origin,{requestedUrl:x.indexUrl,finalUrl:r.finalUrl,dataUrl:x.dataUrl,body:r.body,indexSize:x.indexSize,dataSize:x.dataSize});
-   const accepted=addCheckedMetadata(p,e,{...evidence,indexSize:x.indexSize,dataSize:x.dataSize},clock());
-   if(accepted.state==='metadata_recorded'){
+   const evidence=parse(e,x.origin,{requestedUrl:x.indexUrl,finalUrl:r.finalUrl,dataUrl:current.dataUrl,body:r.body,indexSize:current.indexSize,dataSize:current.dataSize});
+   const accepted=addCheckedMetadata(p,e,{...evidence,indexSize:current.indexSize,dataSize:current.dataSize},clock());
+   if(!readOnlyBootstrap&&accepted.state==='metadata_recorded'){
     const cap=makeProgressArtifact({prior,runId,slot,now:clock(),cooldown,progress:gatherProgress(clock())});
     if(cap.state!=='state_serialized'){stopped=cap.state;break;}
    }
   }
  }
- const finished=clock(),progress=gatherProgress(finished);
- const artifact=makeProgressArtifact({prior,runId,slot,now:finished,cooldown,progress});
+ const finished=clock(),progress=readOnlyBootstrap?[]:gatherProgress(finished);
+ const artifact=readOnlyBootstrap?{state:'ephemeral_read_only'}:makeProgressArtifact({prior,runId,slot,now:finished,cooldown,progress});
  const lanes=plan.lanes.map(l=>{
   const variants=l.variants.map(v=>{
    if(v.dwd){
@@ -145,5 +158,5 @@ export async function dryRunMetadata({slot,runId,priorArtifact,clock=()=>Date.no
   const relevant=logs.filter(x=>x.provider===l.provider&&(l.provider==='DWD'?l.variants.some(v=>v.dwd?.dirs.some(d=>d.url===x.key)||v.dwd?.optional.some(o=>o.url.startsWith(x.key))):l.variants.some(v=>x.key===v.group||v.entries?.some(e=>e.path===x.key))));
   return {lane:l.key,provider:l.provider,candidateRun:l.candidateRun,firstCheckStartedAt:relevant.length?relevant[0].startedAt:null,lastCheckFinishedAt:relevant.length?relevant.at(-1).finishedAt:null,providerBlocked:stoppedProvider(l.provider),variants};
  });
- return result(artifact.state==='state_serialized'?'dry_run_metadata_only':artifact.state,{startedAt:started,finishedAt:finished,requests:calls,stopped,logs,lanes,eps:plan.eps,progressArtifact:artifact.state==='state_serialized'?artifact.bytes:null,dispatch:false});
+ return result(artifact.state==='state_serialized'||readOnlyBootstrap?'dry_run_metadata_only':artifact.state,{stateMode:readOnlyBootstrap?'untrusted_ephemeral_no_reservation_authority':'verified_test_checkpoint',reservationAuthority:false,startedAt:started,finishedAt:finished,requests:calls,stopped,logs,lanes,eps:plan.eps,progressArtifact:artifact.state==='state_serialized'?artifact.bytes:null,dispatch:false});
 }

@@ -8,18 +8,18 @@ on:
         required: true
         type: string
       mode:
-        description: 'Mandatory hourly or targeted native-model source recovery'
+        description: 'Mandatory hourly, targeted native-model recovery, or explicit draft read-only metadata measurement'
         required: false
         type: choice
         default: hourly
-        options: [hourly, source_probe]
+        options: [hourly, source_probe, dry_run]
       probe_products:
         description: 'JSON list of targeted native model products, source mode only'
         required: false
         type: string
         default: '[]'
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/source-progress-ledger.mjs','scripts/source-dry-run.mjs','scripts/test-source-dry-run.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-source-control-contract.mjs','scripts/test-model-source-control-contract.mjs','scripts/dwd-source-metadata.mjs','scripts/test-dwd-source-metadata.mjs','scripts/paired-source-metadata.mjs','scripts/test-paired-source-metadata.mjs','scripts/test-source-artifact-pr.py','scripts/test-source-artifact-pr.mjs','scripts/source-progress-ledger.mjs','scripts/source-dry-run.mjs','scripts/test-source-dry-run.mjs','scripts/source-http-metadata.mjs','scripts/model-readonly-dry-run.mjs','scripts/test-source-http-metadata.mjs','scripts/fixtures/source-metadata/**','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -45,6 +45,8 @@ jobs:
       - run: python scripts/test-ifs-official-mirrors.py
       - run: python scripts/test-native-gfs-schedule.py
       - run: node scripts/test-source-dry-run.mjs
+      - run: node scripts/test-source-http-metadata.mjs
+        if: github.event_name == 'pull_request'
       # One approved, exact PR synchronize only; never hourly or source mode.
       - name: Confirm one-off authenticated prior-run artifact state
         if: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.number == 48 && github.event.before == '20e74433f6bd32e0d4cdfa348b72247b27ff2bb6' && github.event.pull_request.head.ref == 'dot/source-control-inventory-state-contract-20261227' && github.event.pull_request.head.repo.id == 1458747417 && github.run_attempt == 1 }}
@@ -96,9 +98,16 @@ jobs:
         run: python scripts/test-source-artifact-pr.py prior-download
         env:
           GH_TOKEN: ${{ github.token }}
+      # Explicit draft-only metadata measurement. No upload, token, or dispatch.
+      - name: Explicit read-only provider metadata measurement
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run' && github.repository == 'colinheinz07-spec/Wetter-App' && github.ref == 'refs/heads/dot/source-control-inventory-state-contract-20261227' && github.run_attempt == 1 }}
+        run: node scripts/model-readonly-dry-run.mjs
+        env:
+          MODEL_SLOT_UTC: ${{ inputs.slot_utc }}
+          MODEL_MODE: ${{ inputs.mode }}
   coordinate:
     needs: verify
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'dry_run'
     permissions:
       contents: read
       actions: write
