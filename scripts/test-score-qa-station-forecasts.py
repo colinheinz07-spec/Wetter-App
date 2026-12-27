@@ -138,3 +138,47 @@ assert status({**ready,'verified2m':False},False)=='historical-scores-live-evide
 assert status({**ready,'observationPacketAgeSeconds':10801},False)=='historical-scores-live-evidence-incomplete'
 assert status({**ready,'models':{'D2':{'pairedSiteTimes':0}}},False)=='insufficient-comparable-pairs'
 print('PASS: producer-bound reader, gzip limits/truncation, archive retention/duplicates and explicit missing-evidence state')
+
+# Unavailable is a deliberately narrow legacy-only condition. A network,
+# permission, data or checksum failure must never be treated as known expiry.
+from urllib.error import HTTPError, URLError
+legacy=runner['known_legacy_unavailable']
+for key in ('d2','eu'):
+    repo,_,path=runner['sources'][key]
+    url=f"https://raw.githubusercontent.com/{runner['owner']}/{repo}/{runner['pins'][key]}/{path}"
+    assert legacy(key, HTTPError(url,404,'Not Found',{},None))
+    assert legacy(key, HTTPError(url.rsplit('/',1)[0]+'/point-index.json',404,'Not Found',{},None))
+    for code in (401,403,429,500,503):
+        assert not legacy(key, HTTPError(url,code,'Failure',{},None))
+    assert not legacy(key, URLError('Network'))
+    assert not legacy(key, ValueError('SHA256 mismatch'))
+    assert not legacy(key, HTTPError(url.replace(runner['pins'][key],runner['regression_pins'][key]),404,'Not Found',{},None))
+assert not legacy('obs', HTTPError('https://raw.githubusercontent.com/example/obs',404,'Not Found',{},None))
+missing=HTTPError(url,404,'Not Found',{},None)
+assert runner['legacy_missing_only']({'eu':missing})
+assert not runner['legacy_missing_only']({})
+assert not runner['legacy_missing_only']({'eu':missing,'d2':URLError('Network')})
+assert not runner['legacy_missing_only']({'eu':missing,'d2':ValueError('SHA256 mismatch')})
+print('PASS: narrow documented legacy 404 status, no auth/network/schema/hash bypass')
+
+# Durable small actual-data subset: a distinct numerical regression from the
+# historic whole-source run and Dec 27 current live scoring. No source download
+# for mandatory PR fixture test; original full pin gate remains available.
+import hashlib
+fixed_bytes=(here/'fixtures'/'score-station-forecasts-real-20261227-subset.json').read_bytes()
+assert hashlib.sha256(fixed_bytes).hexdigest()=='4fa66f003b05ed0efd6d7b972f964d6b74ea304bcb94664670b095c26bd71234'
+fixed=json.loads(fixed_bytes)
+assert fixed['kind']=='wetternah-qa-regression-subset-v1'
+at=api['ts'](fixed['asOf'])
+assert fixed['observations']['temperatureSensorHeightM']==2
+obs_index=api['observation_index']([fixed['observations']],at)
+for key in ('d2','eu'):
+    assert fixed['sourceRefs'][key][1]==runner['regression_pins'][key]
+    assert fixed['sourceRefs'][key][3]==runner['regression_hashes'][key][0]
+    rows,_=api['matched_rows'](fixed['archives'][key],obs_index,at,verified_2m=True)
+    actual=api['summarize'](rows)['all']
+    assert actual==fixed['expectedAll'][key],actual
+    assert actual['temp2']['n']==11 and actual['temp2']['mae']=={'d2':.682,'eu':.500}[key]
+    assert actual['visibility']['n']==0 and actual['snowdepth']['n']==11
+assert fixed['sourceRefs']['obs'][3]==runner['regression_hashes']['obs'][0]
+print('PASS: independent durable Dec 27 real-data subset; identical numerical scores and unavailable fields')
