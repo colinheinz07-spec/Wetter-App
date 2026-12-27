@@ -106,9 +106,10 @@ def choose_run(short=False,hours=HOURS):
     raise RuntimeError(f'No complete recent {PRODUCT} cycle')
 
 
-def sample(row, spec, run, hour):
+def sample(row, spec, run, hour, *, blob=None):
     key, factor, shift = spec
-    blob=get(row.get('_base',file_base(run,hour))+'.grib2',int(row['_offset']),int(row['_length']))
+    if blob is None:
+        blob=get(row.get('_base',file_base(run,hour))+'.grib2',int(row['_offset']),int(row['_length']))
     gid=ec.codes_new_from_message(blob)
     try:
         if ec.codes_get(gid,'gridType')!='regular_ll':

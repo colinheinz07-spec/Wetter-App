@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import http.client
 import json
+import math
+import re
+import threading
 from pathlib import Path
 import runpy
 import time
@@ -84,6 +87,145 @@ def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
     raise missing[-1]
 
 
+# Only the independently checked 2 m temperature field uses range recovery.
+# Other fields and the normal three-attempt transport are unchanged.
+MAX_TEMP2_ALTERNATES=4
+MAX_INDEX_BYTES=128000
+MAX_TEMP2_BYTES=2*1024*1024
+IFS_ORIGINS=('https://data.ecmwf.int/forecasts/',
+             'https://storage.googleapis.com/ecmwf-open-data/',
+             'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/')
+
+
+class NoMirrorRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def transient_range_failure(error):
+    # HTTP errors, explicit provider responses and decoder/identity errors are
+    # never permission to try a different provider.
+    if isinstance(error, urllib.error.HTTPError):
+        return False
+    if isinstance(error, urllib.error.URLError):
+        error=error.reason
+    return isinstance(error,(http.client.RemoteDisconnected,http.client.IncompleteRead,
+                             ConnectionResetError,ConnectionAbortedError,
+                             BrokenPipeError,TimeoutError))
+
+
+def get_mirror_once(url, offset=None, length=None, *,
+                    open_url=urllib.request.build_opener(NoMirrorRedirect()).open):
+    # One physical request; no redirects, retries or unbounded reads.
+    if (offset is None)!=(length is None) or offset is not None and (
+        type(offset) is not int or type(length) is not int or offset<0 or not 0<length<=MAX_TEMP2_BYTES
+    ):
+        raise ValueError('Invalid alternate temperature range')
+    headers={'User-Agent':'WetterApp/1.0','Accept-Encoding':'identity'}
+    limit=MAX_INDEX_BYTES if length is None else length
+    if offset is not None:headers['Range']=f'bytes={offset}-{offset+length-1}'
+    with open_url(urllib.request.Request(url,headers=headers),timeout=15) as res:
+        if offset is None:
+            if res.status!=200:raise ValueError('Unexpected alternate index HTTP status')
+        else:
+            match=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)',res.headers.get('Content-Range') or '')
+            if res.status!=206 or not match or tuple(map(int,match.groups()[:2]))!=(offset,offset+length-1) or int(match[3])<=offset+length-1:
+                raise ValueError('Unexpected alternate HTTP byte range')
+        data=res.read(limit+1)
+    if len(data)>limit or length is not None and len(data)!=length:
+        raise ValueError('Invalid alternate body size')
+    return data
+
+
+def temperature_index_entry(rows, run, hour):
+    candidates=[r for r in rows if isinstance(r,dict) and r.get('param')=='2t']
+    if len(candidates)!=1:raise ValueError('Missing or duplicate alternate temperature field')
+    r=candidates[0]
+    expected=dict(date=run.strftime('%Y%m%d'),time=run.strftime('%H%M'),
+                  type='fc',stream='oper',step=str(hour),levtype='sfc',param='2t')
+    if any(r.get(k)!=v for k,v in expected.items()) or r.get('levelist') not in (None,''):
+        raise ValueError('Wrong alternate temperature index identity')
+    start,length=r.get('_offset'),r.get('_length')
+    if type(start) is not int or type(length) is not int or start<0 or not 0<length<=MAX_TEMP2_BYTES:
+        raise ValueError('Invalid alternate index range')
+    for other in rows:
+        if other is r:continue
+        if not isinstance(other,dict):raise ValueError('Malformed alternate index row')
+        o,n=other.get('_offset'),other.get('_length')
+        if type(o) is not int or type(n) is not int or o<0 or n<=0:
+            raise ValueError('Malformed alternate index range')
+        if o<start+length and start<o+n:raise ValueError('Overlapping alternate index ranges')
+    return r
+
+
+def validate_temperature_grib(blob, run, hour, ec):
+    if len(blob)<20 or blob[:4]!=b'GRIB' or blob[7]!=2 or int.from_bytes(blob[8:16],'big')!=len(blob) or blob[-4:]!=b'7777':
+        raise ValueError('Invalid alternate GRIB framing')
+    gid=ec.codes_new_from_message(blob)
+    if gid is None:raise ValueError('Missing alternate GRIB message')
+    try:
+        labels={'shortName':'2t','typeOfLevel':'heightAboveGround','units':'K',
+                'gridType':'regular_ll'}
+        numbers={'paramId':167,'level':2,'dataDate':int(run.strftime('%Y%m%d')),
+                 'dataTime':int(run.strftime('%H%M')),'startStep':hour,'endStep':hour}
+        if any(ec.codes_get(gid,k)!=v for k,v in labels.items()) or any(ec.codes_get_long(gid,k)!=v for k,v in numbers.items()):
+            raise ValueError('Wrong alternate temperature GRIB identity')
+        for k in ('iDirectionIncrementInDegrees','jDirectionIncrementInDegrees'):
+            if not math.isclose(ec.codes_get_double(gid,k),.25,rel_tol=0,abs_tol=1e-6):
+                raise ValueError('Wrong alternate temperature grid resolution')
+    finally:
+        ec.codes_release(gid)
+
+
+class TemperatureRangeRecovery:
+    def __init__(self, fetch=get_mirror_once):
+        self.fetch=fetch
+        self.lock=threading.Lock()
+        self.attempts=0
+        self.blocked=False
+
+    def sample(self, ordinary, row, spec, run, hour, primary_base, ec, *, original_fetch=get):
+        if spec[0]!='temp2':
+            return ordinary(row,spec,run,hour)
+        original=row.get('_base',primary_base)
+        # Catch only the range request itself, never a decoder exception.
+        try:
+            blob=original_fetch(original+'.grib2',int(row['_offset']),int(row['_length']))
+        except Exception as error:
+            if not transient_range_failure(error):
+                if isinstance(error,urllib.error.HTTPError) and (error.code in (401,403,429) or (error.headers and error.headers.get('Retry-After'))):
+                    with self.lock:self.blocked=True
+                raise
+            suffix=f"{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{hour}h-oper-fc"
+            bases=tuple(origin+suffix for origin in IFS_ORIGINS)
+            if primary_base!=bases[0] or original not in bases:
+                raise
+            # The original index row must independently be the same field.
+            temperature_index_entry([row],run,hour)
+            alternate=bases[1] if original in (bases[0],bases[2]) else bases[2]
+            # Serial bounded recovery avoids a second in-flight request after
+            # an explicit provider block; no alternate-origin fanout.
+            with self.lock:
+                if self.attempts>=MAX_TEMP2_ALTERNATES or self.blocked:
+                    raise
+                self.attempts+=1
+                try:
+                    body=self.fetch(alternate+'.index')
+                    rows=[json.loads(line) for line in body.splitlines() if line.strip()]
+                    selected=temperature_index_entry(rows,run,hour)
+                    selected={**selected,'_base':alternate}
+                    blob=self.fetch(alternate+'.grib2',selected['_offset'],selected['_length'])
+                    validate_temperature_grib(blob,run,hour,ec)
+                    result=ordinary(selected,spec,run,hour,blob=blob)
+                except urllib.error.HTTPError as failure:
+                    if failure.code in (401,403,429) or (failure.headers and failure.headers.get('Retry-After')):
+                        self.blocked=True
+                    raise
+                print(f'IFS temperature range recovered at +{hour} via {alternate}.grib2',flush=True)
+                return result
+        return ordinary(row,spec,run,hour,blob=blob)
+
+
 def load_ingester():
     api=runpy.run_path(str(Path(__file__).with_name('ingest-ifs.py')))
     namespace=api['get'].__globals__
@@ -96,4 +238,12 @@ def load_ingester():
         return ordinary_index(run,hour)
     namespace['index']=index
     api['index']=index
+    ordinary_sample=api['sample']
+    recovery=TemperatureRangeRecovery()
+    def sample(row,spec,run,hour):
+        if namespace['PRODUCT']=='ifs':
+            return recovery.sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
+        return ordinary_sample(row,spec,run,hour)
+    namespace['sample']=sample
+    api['sample']=sample
     return api

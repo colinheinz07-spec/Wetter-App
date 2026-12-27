@@ -33,3 +33,111 @@ for fn in [native,combined]:
  e,calls=fail(fn,['timeout',404,503],pending if fn is native else urllib.error.HTTPError);assert len(calls)==3
  if fn is combined:assert e.code==503
 print('PASS primary 404/transient mirrors, exact range-base origin, high transport exhaustion reaches existing checked 0.25 fallback; no 401/403/429 or Retry-After bypass')
+
+# The 12Z actual official 0.25 degree +0 GCS index (2026-12-27):
+# 41920 bytes SHA256 8175e88376f91ef10ae8e3e540cbb24abd36178684ee128372f3f8d46b9787c4.
+# The unique 2t row's range returned 206, 315322 bytes SHA256
+# 75050f3a00ddfddbdb6a581e2f943419421e2b3bfaa100603dd56bf3fff47c27.
+# GRIB2 sections confirmed 12Z/lead0, temperature at 2m, 0.25 degree.
+transport=runpy.run_path(str(root/'ecmwf-transport.py'))
+import json
+Recovery=transport['TemperatureRangeRecovery']
+check_index=transport['temperature_index_entry']
+check_grib=transport['validate_temperature_grib']
+get_once=transport['get_mirror_once']
+r=dt.datetime(2026,12,27,12,tzinfo=dt.timezone.utc)
+suffix='20261227/12z/ifs/0p25/oper/20261227120000-0h-oper-fc'
+base='https://data.ecmwf.int/forecasts/'+suffix
+g=gcs+suffix
+a=aws+suffix
+actual={'domain':'g','date':'20261227','time':'1200','expver':'0001','class':'od','type':'fc',
+        'stream':'oper','step':'0','levtype':'sfc','param':'2t','_offset':897299,'_length':315322}
+assert check_index([actual],r,0)==actual
+# Different synthetic ranges at origin vs alternate demonstrate no copied offsets.
+blob=b'GRIB'+b'\0\0\0\2'+(24).to_bytes(8,'big')+b'test7777'
+original={**actual,'_base':base,'_offset':3,'_length':len(blob)}
+alternative={**actual,'_offset':22,'_length':len(blob)}
+spec=('temp2',1,-273.15)
+class Decoder:
+ def __init__(self, changes=None):
+  self.values=dict(shortName='2t',typeOfLevel='heightAboveGround',units='K',gridType='regular_ll',
+                   paramId=167,level=2,dataDate=20261227,dataTime=1200,startStep=0,endStep=0,
+                   iDirectionIncrementInDegrees=.25,jDirectionIncrementInDegrees=.25)
+  self.values.update(changes or {});self.released=0
+ def codes_new_from_message(self, body):assert body==blob;return 1
+ def codes_get(self,gid,key):return self.values[key]
+ codes_get_long=codes_get;codes_get_double=codes_get
+ def codes_release(self,gid):self.released+=1
+
+def error(code, retry=None):
+ headers=Message()
+ if retry:headers['Retry-After']=retry
+ return urllib.error.HTTPError(g,code,'',headers,None)
+def scenario(rows=None, initial=None, alt_error=None, decoder=None, source=None):
+ calls=[];dec=decoder or Decoder();rows=[alternative] if rows is None else rows
+ def fetch(url,*args):
+  calls.append((url,*args))
+  if alt_error:raise alt_error
+  if url.endswith('.index'):return ('\n'.join(json.dumps(x) for x in rows)+'\n').encode()
+  return blob
+ def ordinary(row,spec,run,hour,*,blob=None):
+  calls.append(('sample',row['_base'],row['_offset'],blob is not None))
+  return 'temp2','validated output'
+ def original_fetch(url,offset,length):
+  calls.append(('range',url,offset,length))
+  raise initial or http.client.RemoteDisconnected('remote disconnect')
+ chosen=source or original; recovery=Recovery(fetch)
+ return lambda:recovery.sample(ordinary,chosen,spec,r,0,base,dec,original_fetch=original_fetch),calls,dec,recovery
+def rejected(fn):
+ try:fn()
+ except Exception as e:return e
+ raise AssertionError('unexpected success')
+
+f,c,d,rec=scenario();assert f()==('temp2','validated output')
+assert c==[('range',base+'.grib2',3,len(blob)),(g+'.index',),(g+'.grib2',22,len(blob)),('sample',g,22,True)]
+assert d.released==1 and rec.attempts==1
+f,c,d,rec=scenario(source={**original,'_base':g});assert f()[0]=='temp2' and c[1:3]==[(a+'.index',),(a+'.grib2',22,len(blob))]
+for changes in [dict(date='20261226'),dict(time='0600'),dict(step='6'),dict(type='cf'),dict(stream='enfo'),dict(param='2d'),dict(levtype='pl'),dict(levelist='850'),dict(_offset=-1),dict(_length=0),dict(_length=3*1024*1024)]:
+ f,c,d,rec=scenario(rows=[{**alternative,**changes}]);rejected(f);assert len(c)==2
+for rows in [[alternative,alternative],[alternative,{**alternative,'param':'2d','_offset':23}]]:
+ f,c,d,rec=scenario(rows=rows);rejected(f);assert len(c)==2
+for changes in [dict(shortName='2d'),dict(paramId=168),dict(level=10),dict(units='C'),dict(dataDate=20261226),dict(dataTime=600),dict(endStep=6),dict(startStep=6),dict(iDirectionIncrementInDegrees=.1),dict(jDirectionIncrementInDegrees=.5)]:
+ f,c,d,rec=scenario(decoder=Decoder(changes));rejected(f);assert len(c)==3 and d.released==1
+for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+ f,c,d,rec=scenario(initial=fault);rejected(f);assert len(c)==1 and rec.attempts==0
+for fault in [TimeoutError('timeout'),http.client.IncompleteRead(b'',10),ConnectionResetError('reset'),urllib.error.URLError(TimeoutError('timeout'))]:
+ f,c,d,rec=scenario(initial=fault);assert f()[0]=='temp2'
+for fault in [error(401),error(403),error(429),error(503,'30')]:
+ f,c,d,rec=scenario(alt_error=fault);rejected(f);rejected(f);assert rec.attempts==1 and len(c)==3
+f,c,d,rec=scenario()
+for q in range(4):assert f()[0]=='temp2'
+rejected(f);assert rec.attempts==4 and len(c)==17
+for corrupt in [b'',blob[:-1],blob[:8]+(100).to_bytes(8,'big')+blob[16:]]:
+ rejected(lambda:check_grib(corrupt,r,0,Decoder()))
+
+# The bounded one-request alternate transport refuses complete-file responses,
+# wrong offsets/total length, truncated or too-long body and redirect retries.
+class Response:
+ def __init__(self,status,cr,body):self.status=status;self.headers={'Content-Range':cr};self.body=body
+ def __enter__(self):return self
+ def __exit__(self,*args):pass
+ def read(self,n):return self.body[:n]
+def fake_once(status,cr,body,offset=22,length=len(blob)):
+ seen=[]
+ def op(req,timeout):
+  seen.append((req.full_url,dict(req.header_items()),timeout))
+  return Response(status,cr,body)
+ fn=lambda:get_once(g+'.grib2',offset,length,open_url=op)
+ return fn,seen
+f,c=fake_once(206,'bytes 22-45/90',blob);assert f()==blob and len(c)==1 and c[0][1]['Range']=='bytes=22-45'
+for status,cr,body in [(200,'bytes 22-45/90',blob),(206,'bytes 3-26/90',blob),(206,'bytes 22-45/45',blob),(206,'bytes 22-45/*',blob),(206,'bytes 22-45/90',blob[:-1]),(206,'bytes 22-45/90',blob+b'x'),(302,'',blob)]:
+ f,c=fake_once(status,cr,body);rejected(f);assert len(c)==1
+f,c=fake_once(200,'',b'x'*128001,None,None);rejected(f);assert len(c)==1
+recovery=Recovery(lambda *args: (_ for _ in ()).throw(AssertionError('unexpected alternate request')))
+def good_range(url,offset,length):return blob
+def bad_decode(*args,**kwargs):raise TimeoutError('decoder timeout must not trigger recovery')
+assert isinstance(rejected(lambda:recovery.sample(bad_decode,original,spec,r,0,base,Decoder(),original_fetch=good_range)),TimeoutError)
+assert recovery.attempts==0
+assert recovery.sample(lambda *args,**kwargs:kwargs['blob'],original,spec,r,0,base,Decoder(),original_fetch=good_range)==blob
+assert transport['NoMirrorRedirect']().redirect_request(None,None,None,None,None,None) is None
+print('PASS bounded independent 2t range recovery, exact metadata/GRIB identity and request/attempt/provider block guards')
