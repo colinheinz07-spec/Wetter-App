@@ -25,6 +25,14 @@ SURFACE = CORE | {'winddir', 'gust', 'rh2', 'visibility', 'ww', 'ptype','orog','
     f'{field}{level}' for field in ('t','rh','z','u','v')
     for level in (1000,975,950,925,900,850,800,700,600,500,400,300,250,200,150,100)}
 
+# The phase diagnosis needs the lower atmosphere at forecast validity time,
+# not the current expert-profile horizon. Keep only the original low-level
+# thermal/height/humidity fields beyond that cutoff; no new model downloads,
+# no higher-level/wind profiles, no derived phase or fictitious levels.
+LONG_PHASE_MODELS = {'IFS','AIFS','AIFS-ENS Control','GFS'}
+PHASE_PROFILE = {f'{field}{level}' for field in ('t','rh','z')
+                 for level in (975,950,925,900,850)}
+
 class PointTiles:
     def __init__(self, output, model, run, generated, hours, size=24, extrema=None, required=None, quick=False, profile_horizon=None):
         self.output=Path(output); self.output.mkdir(parents=True, exist_ok=True)
@@ -45,10 +53,14 @@ class PointTiles:
         if not self.required<=packed.keys(): raise ValueError('Missing point core field')
         shape=(grid['ny'],grid['nx']); arrays={}
         for k in SURFACE & packed.keys():
-            # Current expert profiles are needed only while this run is fresh.
-            # Future pressure-level fields remain in the original map packets;
-            # avoid duplicating them in every long-range location tile as well.
-            if self.profile_horizon is not None and hour>self.profile_horizon and k not in ('u100','v100') and re.fullmatch(r'(?:t|rh|z|u|v)\d{3,4}',k):continue
+            # Keep lower-level phase evidence at its exact validity time in the
+            # long-range products. ICON retains its native WW/SWE route and
+            # existing payload budget (some ICON-EU snapshots are near cap).
+            # The full expert profile still expires at the existing cutoff.
+            if (self.profile_horizon is not None and hour>self.profile_horizon
+                and k not in ('u100','v100')
+                and not (self.meta['model'] in LONG_PHASE_MODELS and k in PHASE_PROFILE)
+                and re.fullmatch(r'(?:t|rh|z|u|v)\d{3,4}',k)):continue
             raw=base64.b64decode(packed[k],validate=True)
             if len(raw)!=shape[0]*shape[1]*2: raise ValueError(f'Wrong point field shape {k}')
             a=np.frombuffer(raw,dtype='<i2').reshape(shape)
