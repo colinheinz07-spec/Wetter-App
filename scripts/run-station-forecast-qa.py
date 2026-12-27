@@ -24,7 +24,10 @@ pins = {
     'obs': '4af1b20d27ef0ec2d2a1c743a4d1ce002661b7db',
 }
 expected_model = {'d2': 'ICON-D2', 'eu': 'ICON-EU'}
-compressed_limits = {'d2': 512 * 1024, 'eu': 512 * 1024, 'obs': 3 * 1024 * 1024}
+# Share the actual archive producer contract, not an unrelated smaller cap.
+archive_contract = runpy.run_path(str(Path(__file__).with_name('archive-point-qa.py')))
+compressed_limits = {'d2': archive_contract['MAX_BYTES'], 'eu': archive_contract['MAX_BYTES'],
+                     'obs': 3 * 1024 * 1024}
 sha_pattern = r'[0-9a-f]{40}'
 expiry_seconds = 3 * 3600
 # Same run-age limits as the dispatcher for native point products. These
@@ -47,6 +50,25 @@ def read(url, bound):
     return content
 
 
+def validate_archive_contract(packet):
+    # Strict producer schema, bounded count and retention. Full temporal,
+    # coordinate, unit and lead validation remains in the existing scorer.
+    if (packet.get('format') != archive_contract['SCHEMA']
+            or packet.get('fields') != archive_contract['FIELDS']
+            or packet.get('stations') != archive_contract['STATIONS']
+            or not isinstance(packet.get('snapshots'), list)
+            or not 1 <= len(packet['snapshots']) <= archive_contract['MAX_RUNS']):
+        raise ValueError('Unexpected station archive producer contract')
+    newest_capture = max(archive_contract['when'](s['capturedAt']) for s in packet['snapshots'])
+    if any(archive_contract['when'](s['run']) < newest_capture - archive_contract['MAX_AGE']
+           for s in packet['snapshots']):
+        raise ValueError('Archive outside producer retention window')
+    identities = [(archive_contract['when'](s['run']), archive_contract['when'](s['generated']))
+                  for s in packet['snapshots']]
+    if len(set(identities)) != len(identities):
+        raise ValueError('Duplicate captured model run/generation')
+
+
 def fetch(key, freeze, root, qa):
     repo, branch, path = sources[key]
     if freeze:
@@ -62,14 +84,19 @@ def fetch(key, freeze, root, qa):
     base = f'https://raw.githubusercontent.com/{owner}/{repo}/{sha}'
     src = f'{base}/{path}'
     dest = root / path if key == 'obs' else root / f'{key}.json.gz'
-    dest.write_bytes(read(src, compressed_limits[key]))
+    content = read(src, compressed_limits[key])
+    if content[:2] != b'\x1f\x8b':
+        raise ValueError(f'Expected gzip packet: {branch}')
+    dest.write_bytes(content)
     packet, digest = qa['disk_packet'](dest)
-    info = {'branch': branch, 'commit': sha, 'source': src, 'sha256': digest}
+    info = {'branch': branch, 'commit': sha, 'source': src, 'sha256': digest,
+            'compressedBytes': dest.stat().st_size}
     if key in expected_model:
         index_bytes = read(base + '/point-index.json', 256 * 1024)
         index = json.loads(index_bytes)
         index_hash = hashlib.sha256(index_bytes).hexdigest()
-        latest = max(packet['snapshots'], key=lambda x: qa['ts'](x['run']))
+        validate_archive_contract(packet)
+        latest = max(packet['snapshots'], key=lambda x: (qa['ts'](x['run']), qa['ts'](x['generated'])))
         if (index['model'] != expected_model[key] or packet['model'] != index['model']
                 or latest['run'] != index['run'] or latest['generated'] != index['generated']
                 or latest['pointIndexSHA256'] != index_hash):
@@ -127,11 +154,30 @@ def score(packets, qa, as_of, freeze):
                       'archive continuity is not established.')
         if not any(row['pairs'] for row in rows):
             print(f'::warning::{expected_model[key]} has no matched prospectively archived observations.')
+        scores = qa['summarize'](rows)
+        field_evidence = {f: ('measured' if scores['all'][f]['n'] > 0 else 'unscored-no-pairs')
+                          for f in ('temp2', 'visibility', 'snowdepth')}
         result['models'][expected_model[key]] = {**info, 'archivedRuns': len(archive['snapshots']),
             'fixedArchiveSites': len(archive['stations']),
             'pairedSiteTimes': sum(bool(row['pairs']) for row in rows),
-            'inputReadiness': readiness, 'excludedArchivedLeads': exclusions, 'scores': qa['summarize'](rows)}
+            'inputReadiness': readiness, 'excludedArchivedLeads': exclusions,
+            'fieldEvidence': field_evidence, 'scores': scores}
     return result
+
+
+def qa_status(result, benchmark):
+    if not all(m['pairedSiteTimes'] > 0 for m in result['models'].values()):
+        return 'insufficient-comparable-pairs'
+    if not benchmark and (not result['verified2m']
+            or result['observationPacketAgeSeconds'] > expiry_seconds
+            or not all(m['inputReadiness']['freshness'] == 'within-limit'
+                       and m['inputReadiness']['multipleCapturedRuns']
+                       for m in result['models'].values())):
+        return 'historical-scores-live-evidence-incomplete'
+    if not benchmark and not all(all(v == 'measured' for v in m['fieldEvidence'].values())
+                                 for m in result['models'].values()):
+        return 'scored-partial-fields'
+    return 'scored'
 
 
 def main():
@@ -141,16 +187,40 @@ def main():
     args = parser.parse_args()
     qa = runpy.run_path(str(Path(__file__).with_name('score-qa-station-forecasts.py')))
     as_of = qa['ts']('2026-12-03T10:22:00Z') if args.benchmark else datetime.now(timezone.utc).timestamp()
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = [pool.submit(fetch, k, args.benchmark, Path(tmp), qa) for k in sources]
-        result = score(dict(job.result() for job in jobs), qa, as_of, args.benchmark)
+    def emit(result):
+        output = json.dumps(result, indent=2, allow_nan=False, ensure_ascii=False)
+        args.out.write_text(output + '\n')
+        print(output)
+    try:
+        if qa['MAX_INPUT'] != archive_contract['MAX_RAW_BYTES']:
+            raise ValueError('Reader and producer decoded archive limits differ')
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = {k: pool.submit(fetch, k, args.benchmark, Path(tmp), qa) for k in sources}
+            packets = {}
+            for k, job in jobs.items():
+                try:
+                    name, packet = job.result()
+                    packets[name] = packet
+                except Exception as exc:
+                    raise ValueError(f'Cannot verify {k}: {exc}') from exc
+            result = score(packets, qa, as_of, args.benchmark)
+    except Exception as exc:
+        emit({'format': 'wetternah-station-qa-run-v1',
+              'asOf': datetime.fromtimestamp(as_of, timezone.utc).isoformat(),
+              'mode': 'historical-benchmark' if args.benchmark else 'latest-public-archives',
+              'qaStatus': 'unscored-input-or-scoring-failure', 'error': str(exc),
+              'models': {}, 'forecastSkillConclusion': 'not-measured'})
+        raise
+    result['qaStatus'] = qa_status(result, args.benchmark)
+    result['forecastSkillConclusion'] = 'see-sample-metrics; not a product acceptance'
     if args.benchmark:
         d2, eu = (result['models'][m]['scores']['all'] for m in ('ICON-D2', 'ICON-EU'))
         # Exact results for the three official observed hours used in A08.
         assert [x['temp2']['n'] for x in (d2, eu)] == [42, 42]
         assert [x['temp2']['mae'] for x in (d2, eu)] == [1.443, 1.310]
-    args.out.write_text(json.dumps(result, indent=2, allow_nan=False, ensure_ascii=False) + '\n')
-    print(json.dumps(result, indent=2, allow_nan=False, ensure_ascii=False))
+    emit(result)
+    if result['qaStatus'] != 'scored':
+        raise SystemExit(f"QA evidence incomplete: {result['qaStatus']}")
 
 
 if __name__ == '__main__':

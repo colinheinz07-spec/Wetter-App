@@ -90,3 +90,51 @@ future_info={**info,'latestCapture':'2026-12-04T10:00:00Z'}
 assert probe('d2',data,future_info,api,as_of)['freshness']=='invalid-clock'
 assert not probe('d2',empty,info,api,as_of)['multipleCapturedRuns']
 print('PASS: real archive and observation alignment, frost/visibility/snow, 2 m opt-in, no hindsight, strict units and coordinates')
+
+# Bounded transport uses producer archive contract, not previous 512 KiB cap.
+# Payload is synthetic transport data, not a meteorological sample.
+import gzip
+from io import BytesIO
+from unittest.mock import patch
+contract=runner['archive_contract']
+assert runner['compressed_limits']['d2']==runner['compressed_limits']['eu']==contract['MAX_BYTES']==2*1024*1024
+assert api['MAX_INPUT']==contract['MAX_RAW_BYTES']==32*1024*1024
+class DummyOpener:
+    def __init__(self, value): self.value=value
+    def open(self, request, timeout): return BytesIO(self.value)
+read=runner['read']
+for size in (549550, contract['MAX_BYTES']):
+    payload=b'x'*size
+    with patch.dict(read.__globals__, {'build_opener': lambda _:DummyOpener(payload)}):
+        assert len(read('https://example.invalid/archive.gz',runner['compressed_limits']['d2']))==size
+with patch.dict(read.__globals__, {'build_opener': lambda _:DummyOpener(b'x'*(contract['MAX_BYTES']+1))}):
+    try: read('https://example.invalid/archive.gz',runner['compressed_limits']['d2'])
+    except ValueError: pass
+    else: raise AssertionError('Oversize body accepted')
+with tempfile.TemporaryDirectory() as dest:
+    p=Path(dest)/'record.json.gz'
+    p.write_bytes(gzip.compress(b' '* (contract['MAX_RAW_BYTES']+1)))
+    try: api['disk_packet'](p)
+    except ValueError: pass
+    else: raise AssertionError('Oversized decoded body accepted')
+    p.write_bytes(gzip.compress(b'{}')[:-3])
+    try: api['disk_packet'](p)
+    except EOFError: pass
+    else: raise AssertionError('Truncated gzip accepted')
+# Strict contract identity / retention / duplicate protection without altering
+# source values, compared with full matching controls above.
+archive={**data,'fields':contract['FIELDS'],'stations':contract['STATIONS']}
+runner['validate_archive_contract'](archive)
+for bad in ({**archive,'snapshots':[]}, {**archive,'snapshots':archive['snapshots']*2},
+            {**archive,'fields':{'temp2':'K'}}, {**archive,'snapshots':archive['snapshots']*113}):
+    try: runner['validate_archive_contract'](bad)
+    except ValueError: pass
+    else: raise AssertionError('Malformed archive accepted')
+status=runner['qa_status']
+ready={'verified2m':True,'observationPacketAgeSeconds':60,'models':{'D2':{'pairedSiteTimes':1,'fieldEvidence':{'temp2':'measured','visibility':'measured','snowdepth':'measured'},'inputReadiness':{'freshness':'within-limit','multipleCapturedRuns':True}}}}
+assert status(ready,False)=='scored'
+assert status({**ready,'models':{'D2':{**ready['models']['D2'],'fieldEvidence':{'temp2':'measured','visibility':'unscored-no-pairs','snowdepth':'measured'}}}},False)=='scored-partial-fields'
+assert status({**ready,'verified2m':False},False)=='historical-scores-live-evidence-incomplete'
+assert status({**ready,'observationPacketAgeSeconds':10801},False)=='historical-scores-live-evidence-incomplete'
+assert status({**ready,'models':{'D2':{'pairedSiteTimes':0}}},False)=='insufficient-comparable-pairs'
+print('PASS: producer-bound reader, gzip limits/truncation, archive retention/duplicates and explicit missing-evidence state')

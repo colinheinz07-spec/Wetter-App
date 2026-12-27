@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'scripts/*station-forecast*.py'
+      - 'scripts/archive-point-qa.py'
       - 'scripts/fixtures/score-station-forecasts-real-*.json'
       - '.github/workflows/station-forecast-qa.yml'
   workflow_dispatch: {}
