@@ -93,6 +93,16 @@ function nativeLaneSnapshot(runs,jobLists){
 }
 export function activeNativeProducts(runs,jobLists){return nativeLaneSnapshot(runs,jobLists).blocked;}
 const runHistoryOK=runs=>Array.isArray(runs)&&runs.every(r=>active.has(r.status)||r.status==='completed');
+// Early recovery must not assume the latest 30 runs include older queued jobs.
+export async function activeWorkflowRuns(api,workflow){
+ const runs=[];
+ for(const status of active){
+  const r=await api('workflows/'+workflow+'/runs?branch=main&status='+status+'&per_page=100');
+  if(!Array.isArray(r?.workflow_runs)||!Number.isInteger(r.total_count)||r.total_count!==r.workflow_runs.length||r.total_count>=100||r.workflow_runs.some(x=>!Number.isSafeInteger(x.id)||!active.has(x.status)||!Number.isFinite(Date.parse(x.created_at))))throw Error('incomplete active workflow history');
+  runs.push(...r.workflow_runs);
+ }
+ return [...new Map(runs.map(r=>[r.id,r])).values()];
+}
 // Source readiness is a hint, not a publication or change to the model clock.
 export async function probeIFSMain(args){return probeIFSInventory({...args,short:false});}
 export async function probeIFSShort(args){return probeIFSInventory({...args,short:true});}
@@ -184,7 +194,7 @@ export async function missingWarningBundles({rows,read,slot,now,log=()=>{}}) {
 }
 export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{},pause=async()=>{},probe=null,probeShort=null,repairBundles=false,sourceProbe=null}){
  const early=sourceProbe!==null;
- if(early&&(!Array.isArray(sourceProbe)||sourceProbe.length<1||sourceProbe.length>2||new Set(sourceProbe).size!==sourceProbe.length||sourceProbe.some(id=>!['ifs-short','ifs-short-de'].includes(id))||typeof probeShort!=='function'))throw Error('invalid source probe targets');
+ if(early&&(!Array.isArray(sourceProbe)||sourceProbe.length<1||sourceProbe.length>4||new Set(sourceProbe).size!==sourceProbe.length||sourceProbe.some(id=>!['ifs','ifs-de','ifs-short','ifs-short-de'].includes(id))||sourceProbe.some(id=>id.startsWith('ifs-short')?typeof probeShort!=='function':typeof probe!=='function')))throw Error('invalid source probe targets');
  if(!Number.isSafeInteger(slot)||slot%(early?300000:HOUR)||early&&slot%HOUR===0||!Number.isSafeInteger(now)||now<slot||now-slot>=HOUR)throw Error('expired or invalid model coordination slot');
  const targets=early?sourceProbe:nativeIds;
  const rows=new Map(),products=early?nativeGroups.filter(p=>targets.includes(p.id)):[...groups.flatMap(g=>g.products),...nativeGroups];
@@ -215,7 +225,7 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
  // Actual dispatch order and existing per-product active-job checks stay unchanged.
  const plans=new Map(await Promise.all(targets.filter(id=>probe&&(id==='ifs'||id==='ifs-de')||probeShort&&(id==='ifs-short'||id==='ifs-short-de')).map(async id=>{
   const short=id.startsWith('ifs-short'),fn=short?planIFSShortReadiness:planIFSNativeReadiness;
-  return [id,await fn({id,rows,products:nativeGroups,now,probe:short?probeShort:probe,read:path=>read(path,slot),nativeOnly:early})];
+  return [id,await fn({id,rows,products:nativeGroups,now,probe:short?probeShort:probe,read:path=>read(path,slot)})];
  })));
  // Optional transport maintenance must never delay a due source import.
  const normalDue=targets.some(id=>plans.has(id)?plans.get(id).due:nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'));
@@ -224,7 +234,7 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
   const due=nativeGroups.filter(p=>p.id===id).some(p=>rows.get(p.path).state!=='current'),plan=plans.get(id);
   if(plan){
    log({kind:id.startsWith('ifs-short')?'ifs-short-source-readiness':'ifs-source-readiness',product:id,...plan});
-   if(plan.due&&(!early||plan.reason==='native_ready'))stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,(early?['source_pending','native_unknown']:['source_pending','fallback_already_published']).includes(plan.reason)?plan.reason:'already_current');
+   if(plan.due&&(!early||['native_ready','fallback_ready'].includes(plan.reason)))stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,(early?['source_pending','native_unknown','fallback_unknown','fallback_manifest_unknown','fallback_already_published','manifest_due']:['source_pending','fallback_already_published']).includes(plan.reason)?plan.reason:'already_current');
   }else if(!early&&due)stale.push(id);else if(bundleRepairs.has(id)){stale.push(id);bundleOnly.add(id)}else add('native-maps.yml',id,'already_current');
  }
  if(stale.length){
@@ -277,7 +287,7 @@ async function main(){
  const result=await coordinate({slot,now:Date.now(),repairBundles:true,sourceProbe,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
   read:(path,t)=>fetch('https://raw.githubusercontent.com/'+repo+'/'+path+'?hourly='+t,{cache:'no-store',signal:AbortSignal.timeout(10000)}),
-  history:async workflow=>(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
+  history:async workflow=>sourceProbe!==null?activeWorkflowRuns(api,workflow):(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),
   dispatch:(workflow,inputs)=>api('workflows/'+workflow+'/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs})}),
   pause:attempt=>new Promise(resolve=>setTimeout(resolve,3000*attempt)),
