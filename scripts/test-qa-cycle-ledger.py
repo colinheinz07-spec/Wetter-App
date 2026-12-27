@@ -112,3 +112,16 @@ try: validate_record(future,plan)
 except ValueError: pass
 else: raise AssertionError('Future observation accepted')
 print('PASS: missing publication time, wrong UI artifact, prior source cohort, forecast/observed distinction')
+
+# Model-backed analysis is neither direct station observation nor forecast:
+# valid time must not be in the future, but the model run is explicitly known.
+analysis={P:{**plan[P],'kind':'analysis'}}
+analysis_row=source(T,'new');analysis_row['evidence']['source']={'source_id':'ruc-analysis','valid_at':T,'run_at':T}
+validate_record(analysis_row,analysis)
+for v in ({**analysis_row['evidence']['source'],'run_at':None},
+          {**analysis_row['evidence']['source'],'valid_at':T+3600}):
+    bad=deepcopy(analysis_row);bad['evidence']['source']=v
+    try: validate_record(bad,analysis)
+    except ValueError: pass
+    else: raise AssertionError('Invalid model analysis accepted')
+print('PASS: model analysis provenance separate from direct observation/forecast')

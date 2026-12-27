@@ -1,0 +1,9 @@
+PASS: independent UTC opportunity denominator, known outage vs checked, immutable proof, stale label, retry, monitor gap, no duplicates, late and pending source SLA
+PASS: missing publication time, wrong UI artifact, prior source cohort, forecast/observed distinction
+PASS: model analysis provenance separate from direct observation/forecast
+PASS: 7 genuine historical jobs, 6 logged push confirmations matched to later immutable artifacts, no false slot/source/UI proof
+PASS: legacy optional context, exact prospective correlation, duplicate/late/wrong slots, nominal identity unknown, no fake consumer proof
+4c8e732c1fd59a40028788c2d0bcffe379c8ed57dd02639955bf4ee4ad222e57  qa_cycle_adapter.py
+806eab59821bbedd82a2cd6fcdfc9f683236e9afeef9e822b25207dcea169b61  qa_cycle_ledger.py
+cae93ad92bb3b0ba9eb02be75e176d22e951b7162c57535eb347d85bc3c587c4  test-qa-cycle-adapter.py
+a2c5f6654ad4c02b784f726d9dba44b8ce4df1f5bb4ee23089d1d14f4d9bc279  fixtures/qa-cycle-real-20261227.json

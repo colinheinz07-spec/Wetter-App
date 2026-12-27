@@ -1,0 +1,359 @@
+{
+  "schema": 1,
+  "source": "actual GitHub API run metadata, exact job log excerpts and independently fetched immutable compressed packet/index metadata",
+  "repo": "colinheinz07-spec/Wetter-App-Mobile",
+  "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+  "runs": [
+    {
+      "kind": "ry",
+      "run": 52164851947,
+      "job": 161306025965,
+      "created": "2026-12-27T20:10:47Z",
+      "artifact": "RY10",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-radar.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:11:03.5394356Z RY scan 2026-12-27T20:10:00+00:00: 39403 bytes",
+        "2026-12-27T20:11:05.5744671Z  + 29ee748...e5ece1b e5ece1b11d9d6621f55f99cde8b2f4dbbea18c55 -> mobile-radar-ry (forced update)"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "actual producer output and Publish validated snapshot (not command echo)"
+    },
+    {
+      "kind": "history",
+      "run": 52164852072,
+      "job": 161306027018,
+      "created": "2026-12-27T20:10:47Z",
+      "artifact": "history10",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-observations.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:11:12.3164431Z Retained exact previously validated radar intervals 39",
+        "2026-12-27T20:11:12.9117128Z 39 nonoverlapping radar intervals 2069406 bytes",
+        "2026-12-27T20:11:14.6640378Z  + 25cfb42...adb88fb adb88fbb8af17c3c91e77517b4ec2c09a4080a48 -> mobile-radar-history (forced update)"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "actual producer output and Publish validated snapshot (not command echo)"
+    },
+    {
+      "kind": "ruc",
+      "run": 52164851966,
+      "job": 161306026601,
+      "created": "2026-12-27T20:10:47Z",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-live.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:11:25.9144063Z No newer analysis"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "Publish native analysis tiles (actual run after test step); history retention separate"
+    },
+    {
+      "kind": "ry",
+      "run": 52165457276,
+      "job": 161307977503,
+      "created": "2026-12-27T20:15:47Z",
+      "artifact": "RY15",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-radar.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:16:05.7789545Z RY scan 2026-12-27T20:15:00+00:00: 40009 bytes",
+        "2026-12-27T20:16:08.4992529Z  + e5ece1b...2304bd6 2304bd6661343b4f103fbd75eebb88e306dc0a1e -> mobile-radar-ry (forced update)"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "actual producer output and Publish validated snapshot (not command echo)"
+    },
+    {
+      "kind": "history",
+      "run": 52165457501,
+      "job": 161307979040,
+      "created": "2026-12-27T20:15:47Z",
+      "artifact": "history15",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-observations.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:16:16.1054810Z Retained exact previously validated radar intervals 40",
+        "2026-12-27T20:16:16.6147997Z 40 nonoverlapping radar intervals 2101746 bytes",
+        "2026-12-27T20:16:18.4979255Z  + adb88fb...87955f2 87955f2900177192061e309ffad11cc24b030bc0 -> mobile-radar-history (forced update)"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "actual producer output and Publish validated snapshot (not command echo)"
+    },
+    {
+      "kind": "ruc",
+      "run": 52165457577,
+      "job": 161307979817,
+      "created": "2026-12-27T20:15:47Z",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-live.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:16:08.1255048Z No newer analysis"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "Publish native analysis tiles (actual run after test step); history retention separate"
+    },
+    {
+      "kind": "ruc",
+      "run": 52167245536,
+      "job": 161313771948,
+      "created": "2026-12-27T20:30:47Z",
+      "artifact": "ruc20",
+      "event": "workflow_dispatch",
+      "workflow": "mobile-live.yml",
+      "conclusion": "success",
+      "log_excerpt": [
+        "2026-12-27T20:31:32.3603600Z Unusable gust field: 2026-12-27T20:00 0",
+        "2026-12-27T20:31:37.5646020Z RUC optional context unavailable: VIS 2026-12-27T20:00 HTTP Error 404: Not Found",
+        "2026-12-27T20:31:40.8513106Z Oberstdorf native analysis 2026-12-27T20:00:00+00:00 temperature 1.49 model elevation 818",
+        "2026-12-27T20:31:40.8514007Z Published 359 native tiles for 2026-12-27T20:00:00+00:00",
+        "2026-12-27T20:31:44.6548456Z  + 22de6bb...b03e7bb HEAD -> mobile-live-data (forced update)",
+        "2026-12-27T20:31:56.9253756Z  + 7613c63...b4f1363 HEAD -> mobile-live-history (forced update)"
+      ],
+      "head_sha": "857056f45ea6ac94daef387ce3120a67c44bad76",
+      "attempt": 1,
+      "producer_scope": "Publish native analysis tiles (actual run after test step); history retention separate"
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "RY10",
+      "checked_at": "2026-12-27T20:37:36.510599+00:00",
+      "ref": "e5ece1b11d9d6621f55f99cde8b2f4dbbea18c55",
+      "path": "radar-points.json.gz",
+      "compressed_bytes": 39403,
+      "decoded_bytes": 5127684,
+      "sha256": "168b2032a32ad9fc41cfba46856c06e4094727979892e3ff0fe8c31df02d3f02",
+      "meta": {
+        "schema": 1,
+        "product": "RY",
+        "time": "2026-12-27T20:10:00+00:00",
+        "source": "DWD RADOLAN",
+        "intervalMinutes": 5
+      },
+      "keys": [
+        "schema",
+        "product",
+        "source",
+        "time",
+        "grid",
+        "intervalMinutes",
+        "amount"
+      ],
+      "branch": "mobile-radar-ry",
+      "valid_at": "2026-12-27T20:10:00+00:00",
+      "generated_at": null,
+      "check_time_semantics": "retrieval started; result verified before later 20:38:27Z audit, no exact completion claimed"
+    },
+    {
+      "id": "RY15",
+      "checked_at": "2026-12-27T20:37:39.953829+00:00",
+      "ref": "2304bd6661343b4f103fbd75eebb88e306dc0a1e",
+      "path": "radar-points.json.gz",
+      "compressed_bytes": 40009,
+      "decoded_bytes": 5127684,
+      "sha256": "95a1d3a44ea64ecde8a2da25b40feafa010d0677bb90707f97e83b5efbfff853",
+      "meta": {
+        "schema": 1,
+        "product": "RY",
+        "time": "2026-12-27T20:15:00+00:00",
+        "source": "DWD RADOLAN",
+        "intervalMinutes": 5
+      },
+      "keys": [
+        "schema",
+        "product",
+        "source",
+        "time",
+        "grid",
+        "intervalMinutes",
+        "amount"
+      ],
+      "branch": "mobile-radar-ry",
+      "valid_at": "2026-12-27T20:15:00+00:00",
+      "generated_at": null,
+      "check_time_semantics": "retrieval started; result verified before later 20:38:27Z audit, no exact completion claimed"
+    },
+    {
+      "id": "history10",
+      "checked_at": "2026-12-27T20:37:48.200827+00:00",
+      "ref": "adb88fbb8af17c3c91e77517b4ec2c09a4080a48",
+      "path": "radar-history.json.gz",
+      "compressed_bytes": 2069406,
+      "decoded_bytes": 7213488,
+      "sha256": "be773a674f5af2b7529b1afdbe1b7b6316e4cd37d8f6058fe6fba1e36292e2f9",
+      "meta": {
+        "schema": 1,
+        "product": "RADOLAN-observed-history",
+        "generated": 1798402262
+      },
+      "keys": [
+        "schema",
+        "product",
+        "generated",
+        "grid",
+        "intervals",
+        "rollingHour",
+        "radarQuality"
+      ],
+      "interval_count": 39,
+      "first_interval": {
+        "product": "RW",
+        "start": 1798308000,
+        "end": 1798311600
+      },
+      "last_interval": {
+        "product": "RY",
+        "start": 1798401900,
+        "end": 1798402200
+      },
+      "nonoverlap": true,
+      "exact_adjacency": 0,
+      "branch": "mobile-radar-history",
+      "valid_at": "2026-12-27T20:10:00.000Z",
+      "generated_at": "2026-12-27T20:11:02.000Z",
+      "check_time_semantics": "retrieval started; result verified before later 20:38:27Z audit, no exact completion claimed"
+    },
+    {
+      "id": "history15",
+      "checked_at": "2026-12-27T20:37:57.740174+00:00",
+      "ref": "87955f2900177192061e309ffad11cc24b030bc0",
+      "path": "radar-history.json.gz",
+      "compressed_bytes": 2101746,
+      "decoded_bytes": 7324284,
+      "sha256": "021ba91ad6bc6bd31ac1a848710211e844e167f3fee4f472171d378569af829c",
+      "meta": {
+        "schema": 1,
+        "product": "RADOLAN-observed-history",
+        "generated": 1798402563
+      },
+      "keys": [
+        "schema",
+        "product",
+        "generated",
+        "grid",
+        "intervals",
+        "rollingHour",
+        "radarQuality"
+      ],
+      "interval_count": 40,
+      "first_interval": {
+        "product": "RW",
+        "start": 1798308000,
+        "end": 1798311600
+      },
+      "last_interval": {
+        "product": "RY",
+        "start": 1798402200,
+        "end": 1798402500
+      },
+      "nonoverlap": true,
+      "exact_adjacency": 0,
+      "branch": "mobile-radar-history",
+      "valid_at": "2026-12-27T20:15:00.000Z",
+      "generated_at": "2026-12-27T20:16:03.000Z",
+      "check_time_semantics": "retrieval started; result verified before later 20:38:27Z audit, no exact completion claimed"
+    },
+    {
+      "id": "ruc20",
+      "ref": "b03e7bb4b3805fec5b7088b1ac21ca18a6a422f4",
+      "sha256": "4d13459c2f0bc92277c4c4225f7774a914439fad69f60080805094c9e70a77fd",
+      "path": "index.json",
+      "checked_at": "2026-12-27T20:38:27.830725+00:00",
+      "branch": "mobile-live-data",
+      "valid_at": "2026-12-27T20:00:00+00:00",
+      "generated_at": "2026-12-27T20:31:38.947848+00:00",
+      "gust": {
+        "run": "2026-12-27T19:00:00+00:00",
+        "valid": "2026-12-27T20:00:00+00:00",
+        "intervalMinutes": 60
+      },
+      "artifact_scope": "manifest only; map/tile hashes separately retained in root evidence"
+    },
+    {
+      "id": "ruc-history20",
+      "ref": "b4f1363a6848af3541215a0733b3f43b5b5d6a2e",
+      "sha256": "ef012829fa1347e599dfbda26d46d52d80c40ba0fad2232136dd50acc8a1f0f4",
+      "path": "index.json",
+      "checked_at": "2026-12-27T20:38:27.831143+00:00",
+      "branch": "mobile-live-history",
+      "valid_at": "2026-12-27T20:00:00.000Z",
+      "generated_at": "2026-12-27T20:31:38.000Z",
+      "gust": null,
+      "artifact_scope": "manifest only; map/tile hashes separately retained in root evidence"
+    }
+  ],
+  "ruc_index_observations": [
+    {
+      "id": "previous",
+      "ref": "22de6bb3caf7c58eed79d87d71c39708e3bbde86",
+      "index_sha256": "0896e2710bb098c05a506f5ae489f15f58cc64c72e2532d486d0afb883ffba65",
+      "checked_at": "2026-12-27T20:38:27.830567+00:00",
+      "source_valid": "2026-12-27T19:00:00+00:00",
+      "generated": "2026-12-27T19:32:04.762723+00:00",
+      "context_keys": [
+        "edition",
+        "kind",
+        "unit",
+        "leadMinutes",
+        "encoding",
+        "missing",
+        "gridUuid",
+        "tilePrefix",
+        "fields",
+        "verticalReference"
+      ],
+      "gust": {
+        "run": "2026-12-27T18:00:00+00:00",
+        "valid": "2026-12-27T19:00:00+00:00",
+        "intervalMinutes": 60
+      }
+    },
+    {
+      "id": "ruc20",
+      "ref": "b03e7bb4b3805fec5b7088b1ac21ca18a6a422f4",
+      "index_sha256": "4d13459c2f0bc92277c4c4225f7774a914439fad69f60080805094c9e70a77fd",
+      "checked_at": "2026-12-27T20:38:27.830725+00:00",
+      "source_valid": "2026-12-27T20:00:00+00:00",
+      "generated": "2026-12-27T20:31:38.947848+00:00",
+      "context_keys": [
+        "edition",
+        "kind",
+        "unit",
+        "leadMinutes",
+        "encoding",
+        "missing",
+        "gridUuid",
+        "tilePrefix",
+        "fields",
+        "verticalReference"
+      ],
+      "gust": {
+        "run": "2026-12-27T19:00:00+00:00",
+        "valid": "2026-12-27T20:00:00+00:00",
+        "intervalMinutes": 60
+      }
+    },
+    {
+      "id": "ruc-history20",
+      "ref": "b4f1363a6848af3541215a0733b3f43b5b5d6a2e",
+      "index_sha256": "ef012829fa1347e599dfbda26d46d52d80c40ba0fad2232136dd50acc8a1f0f4",
+      "checked_at": "2026-12-27T20:38:27.831143+00:00",
+      "source_valid": 1798401600,
+      "generated": 1798403498,
+      "context_keys": null,
+      "gust": null
+    }
+  ]
+}

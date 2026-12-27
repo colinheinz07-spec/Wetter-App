@@ -32,7 +32,7 @@ def validate_plan(plan):
     need(plan and isinstance(plan,dict),'Expected a nonempty registry')
     for product,p in plan.items():
         need(product and product!='__monitor__' and isinstance(p,dict),'Invalid product')
-        need(p.get('kind') in ('observation','forecast'),'Invalid product kind')
+        need(p.get('kind') in ('observation','analysis','forecast'),'Invalid product kind')
         need(p.get('freshness') in ('valid_at','run_at'),'Invalid freshness basis')
         need((p['kind']=='forecast')==(p['freshness']=='run_at'),'Forecast age is initialization age, observation age is validity')
         need(integer(p.get('max_age')) and p['max_age']>0,'Missing age contract')
@@ -86,8 +86,9 @@ def validate_record(r,plan):
     v=ev.get('source')
     if st=='source' and status in ('new','unchanged') or st=='import' or st in ('publication','api','ui'):
         identity(v)
-        if p['kind']=='observation':
-            need(v['valid_at']<=r['observed_at'],'Future observation cannot be IST')
+        if p['kind'] in ('observation','analysis'):
+            need(v['valid_at']<=r['observed_at'],'Future observation/analysis cannot be IST')
+            if p['kind']=='analysis':need(v['run_at'] is not None,'Missing model initialization for analysis')
         elif p['freshness']=='run_at':
             need(v['run_at'] is not None,'Missing initialization time')
         if v['run_at'] is not None: need(v['run_at']<=r['observed_at'],'Future run')
