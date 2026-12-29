@@ -1,0 +1,132 @@
+--- a/scripts/ingest-live-imagery.py
++++ b/scripts/ingest-live-imagery.py
+@@ -32,11 +32,14 @@
+ def image_record(image, time, bounds, source):
+     return dict(time=time.isoformat(),bounds=bounds,png=base64.b64encode(image).decode('ascii'),source=source)
+ 
+-def reflectivity():
++def reflectivity(previous_time=None):
+     names=re.findall(r'href="(composite_dmax_(\d{8})_(\d{4})-hd5)"',get(DWD).decode())
+     offers=sorted([(dt.datetime.strptime(date+hour,'%Y%m%d%H%M').replace(tzinfo=dt.timezone.utc),name) for name,date,hour in names],reverse=True)
+-    for time,name in offers[:3]:
+-        if not NOW-dt.timedelta(minutes=60)<=time<=NOW:continue
++    recent=[(time,name) for time,name in offers[:3] if NOW-dt.timedelta(minutes=60)<=time<=NOW]
++    if not recent:return 'source_no_recent',None
++    newer=[(time,name) for time,name in recent if previous_time is None or time>previous_time]
++    if not newer:return 'no_newer',None
++    for time,name in newer:
+         try:
+             with h5py.File(io.BytesIO(get(DWD+name)),'r') as h:
+                 where=h['where'].attrs;projection=CRS.from_user_input(text(where['projdef']));tr=Transformer.from_crs('EPSG:4326',projection,always_xy=True)
+@@ -55,20 +58,26 @@
+                 xx,yy=np.meshgrid(bounds[0]+(np.arange(width)+.5)/width*(bounds[2]-bounds[0]),bounds[3]-(np.arange(height)+.5)/height*(bounds[3]-bounds[1]))
+                 px,py=tr.transform(xx,yy);ix=np.floor((px-x0)/xs).astype(int);iy=ny-1-np.floor((py-y0)/ys).astype(int)
+                 inside=(ix>=0)&(ix<nx)&(iy>=0)&(iy<ny);v=raw[np.clip(iy,0,ny-1),np.clip(ix,0,nx-1)]
+-                valid=inside&(v!=w['nodata'])&(v!=w['undetect']);dbz=v.astype(float)*float(w['gain'])+float(w['offset'])
++                nodata,undetect=w['nodata'],w['undetect']
++                if nodata==undetect:raise ValueError('Ambiguous radar missing/undetect markers')
++                gain,offset=float(w['gain']),float(w['offset'])
++                if not np.isfinite(gain) or gain<=0 or not np.isfinite(offset):raise ValueError('Invalid reflectivity calibration')
++                dbz=v.astype(float)*gain+offset
++                observed=inside&(v!=nodata)&np.isfinite(v)
++                valid=observed&(v!=undetect)&np.isfinite(dbz)
++                # Explicit undetect is observed coverage below detection, not a missing pixel.
++                if not np.any(valid|(observed&(v==undetect))):raise ValueError('No valid measured or undetect radar coverage')
+                 rgba=np.zeros((height,width,4),dtype=np.uint8)
+                 for i,lower in enumerate(DBZ):
+                     mask=valid&(dbz>=lower);color=bytes.fromhex(COLORS[i][1:]);rgba[mask]=[color[0],color[1],color[2],235]
+-                # All-transparent is valid only if measured coverage exists.
+-                if not inside.any():raise ValueError('No DWD radar coverage')
+                 buf=io.BytesIO();Image.fromarray(rgba,'RGBA').save(buf,format='PNG',optimize=True)
+                 print(f'DMAX {time.isoformat()} {nx}x{ny} dBZ',flush=True)
+-                return image_record(buf.getvalue(),time,bounds,'DWD DMAX · maximale Radarreflektivität')
++                return 'new',image_record(buf.getvalue(),time,bounds,'DWD DMAX · maximale Radarreflektivität')
+         except Exception as e:print(f'DMAX {name}: {e}',flush=True)
+-    return None
++    return 'source_error',None
+ 
+-def satellite():
+-    layer=None;service=SAT
++def satellite(previous_time=None):
++    layer=None;service=SAT;xml=None
+     # Work on advertised metadata, never assume the current clock is image time.
+     for endpoint in [SAT,'https://view.eumetsat.int/geoserver/wms']:
+         try:
+@@ -78,7 +87,7 @@
+             if layer is not None:service=endpoint;break
+         except Exception as exc:print('GeoColour capabilities:',endpoint,exc,flush=True)
+     if layer is None:
+-        print('Advertised GeoColour candidates:',[(l.findtext('Name'),l.findtext('Title')) for l in xml.iter('Layer') if 'geocolour' in ((l.findtext('Name') or '')+(l.findtext('Title') or '')).lower()][:10],flush=True)
++        print('Advertised GeoColour candidates:',[(l.findtext('Name'),l.findtext('Title')) for l in (xml.iter('Layer') if xml is not None else []) if 'geocolour' in ((l.findtext('Name') or '')+(l.findtext('Title') or '')).lower()][:10],flush=True)
+         raise ValueError('Licensed GeoColour product not advertised')
+     dim=next((d for d in layer.findall('Dimension') if d.get('name','').lower()=='time'),None)
+     if dim is None:raise ValueError('No satellite time dimension')
+@@ -86,30 +95,58 @@
+     for token in re.findall(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z',(dim.text or '')+' '+dim.get('default','')):
+         t=timestamp(token)
+         if NOW-dt.timedelta(hours=3)<=t<=NOW:times.append(t)
+-    if not times:raise ValueError('No recent satellite observation')
+-    time=max(times);bounds=[-25.,34.,42.,71.];params=dict(service='WMS',version='1.1.1',request='GetMap',layers=layer.findtext('Name'),styles='',srs='EPSG:4326',bbox=','.join(map(str,bounds)),width=1000,height=600,format='image/png',transparent='true',time=time.strftime('%Y-%m-%dT%H:%M:%SZ'))
++    if not times:return 'source_no_recent',None
++    time=max(times)
++    if previous_time is not None and time<=previous_time:return 'no_newer',None
++    bounds=[-25.,34.,42.,71.];params=dict(service='WMS',version='1.1.1',request='GetMap',layers=layer.findtext('Name'),styles='',srs='EPSG:4326',bbox=','.join(map(str,bounds)),width=1000,height=600,format='image/png',transparent='true',time=time.strftime('%Y-%m-%dT%H:%M:%SZ'))
+     image=get(service+'?'+urllib.parse.urlencode(params))
+     if not image.startswith(b'\x89PNG\r\n\x1a\n'):raise ValueError('Satellite WMS returned no PNG')
+     with Image.open(io.BytesIO(image)) as im:
+         if im.size!=(1000,600):raise ValueError('Wrong satellite image size')
+         im.verify()
+     print('MTG GeoColour',time.isoformat(),flush=True)
+-    return image_record(image,time,bounds,'© EUMETSAT / NASA · MTG GeoColour · CC BY 4.0')
++    return 'new',image_record(image,time,bounds,'© EUMETSAT / NASA · MTG GeoColour · CC BY 4.0')
++
++def record_time(item):
++    try:
++        time=timestamp(item['time'])
++        if time.tzinfo is None or time>NOW:return None
++        return time
++    except (AttributeError,TypeError,KeyError,ValueError):return None
+ 
+ def main():
+     out=Path('data/live-imagery.json');previous=json.loads(out.read_text()) if out.exists() else {}
+     products={}
++    fresh=0
+     for key,fetch,max_age in [('reflectivity',reflectivity,60),('satellite',satellite,180)]:
++        old=previous.get('products',{}).get(key)
++        old_time=record_time(old)
++        state='source_error'
+         try:
+-            item=fetch()
+-            if item:products[key]=item
+-        except Exception as exc:print(f'{key}: {exc}',flush=True)
+-        if key not in products and previous.get('products',{}).get(key):
+-            old=previous['products'][key]
+-            if NOW-timestamp(old['time'])<dt.timedelta(minutes=max_age):products[key]=old
+-    if not products:raise RuntimeError('No verified imagery available')
++            state,item=fetch(old_time)
++            if state=='new':
++                new_time=record_time(item)
++                if new_time is None or (old_time is not None and new_time<=old_time):
++                    raise ValueError('Non-monotonic imagery result')
++                products[key]=item
++        except Exception as exc:
++            state='source_error';print(f'{key}: {exc}',flush=True)
++        if key not in products and old_time is not None:
++            # Preserve the last actual observation; consumer freshness policy still applies.
++            products[key]=old
++        published_time=record_time(products.get(key))
++        is_fresh=published_time is not None and NOW-published_time<dt.timedelta(minutes=max_age)
++        fresh+=is_fresh
++        print(json.dumps(dict(product=key,sourceStatus=state,
++            previousTime=old_time.isoformat() if old_time else None,
++            selectedTime=published_time.isoformat() if published_time else None,
++            fresh=is_fresh,newCandidate=state=='new' and products.get(key) is not old)),flush=True)
++    if not fresh:raise RuntimeError('No fresh verified imagery available; last observations retained')
+     payload=dict(schema=1,products=products)
+     if payload!=previous:
+         temporary=out.with_suffix('.tmp');temporary.write_text(json.dumps(payload,separators=(',',':')));temporary.replace(out)
++        print('Local validated imagery snapshot updated; Git publication pending',flush=True)
++    else:
++        print('No imagery publication change',flush=True)
+ 
+ if __name__=='__main__':main()
