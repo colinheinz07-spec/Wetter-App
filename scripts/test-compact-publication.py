@@ -172,20 +172,30 @@ print('PASS: IFS combined index mirror recovery, exact origin offsets, bounded t
 # Verify the actual wrapper hook used by both compact and native ingest:
 # combined IFS shares the paired index; unrelated AIFS remains unchanged.
 from types import SimpleNamespace
-fake_ns={'PRODUCT':'ifs'}
-exec("def get(*args): raise AssertionError('unpatched transport')\ndef index(run,hour): return ['ordinary']\ndef file_base(run,hour): return source",fake_ns)
+fake_ns={'PRODUCT':'ifs','ec':object()}
+exec("def get(*args): raise AssertionError('unpatched transport')\ndef index(run,hour): return ['ordinary']\ndef file_base(run,hour): return source\ndef sample(row,spec,run,hour): return ('ordinary-sample',row,spec,run,hour)",fake_ns)
 fake_ns['source']=original
 loader_globals=t['load_ingester'].__globals__
 old_runpy,old_get=loader_globals['runpy'],loader_globals['get']
+old_recovery=loader_globals['TemperatureRangeRecovery']
+class StubRecovery:
+    def sample(self,ordinary,row,spec,run,hour,base,ec):
+        assert base==original and ec is fake_ns['ec']
+        return ('recovery',ordinary(row,spec,run,hour))
 try:
     loader_globals['runpy']=SimpleNamespace(run_path=lambda _: dict(fake_ns))
     loader_globals['get']=lambda url: record
+    loader_globals['TemperatureRangeRecovery']=StubRecovery
     wrapped=t['load_ingester']()
     assert wrapped['index'] is fake_ns['index']
+    assert wrapped['sample'] is fake_ns['sample']
+    assert wrapped['sample']('row',('temp2',1,-273.15),None,36)==('recovery',('ordinary-sample','row',('temp2',1,-273.15),None,36))
     assert wrapped['index'](None,36)[0]['_base']==original
     fake_ns['PRODUCT']='aifs'
     assert wrapped['index'](None,36)==['ordinary']
+    assert wrapped['sample']('row',('temp2',1,-273.15),None,36)==('ordinary-sample','row',('temp2',1,-273.15),None,36)
 finally:
     loader_globals['runpy']=old_runpy
     loader_globals['get']=old_get
+    loader_globals['TemperatureRangeRecovery']=old_recovery
 print('PASS: actual loader switches only combined IFS; AIFS unchanged')
