@@ -19,7 +19,7 @@ on:
         type: string
         default: '[]'
   pull_request:
-    paths: ['scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
+    paths: ['scripts/imagery-recovery.mjs','scripts/test-imagery-recovery.mjs','scripts/model-publication-read.mjs','scripts/test-model-publication-read.mjs','scripts/model-hourly.mjs','scripts/test-model-hourly.mjs','scripts/test-ifs-fallback-coordinator.mjs','scripts/test-ifs-source-early.mjs','scripts/test-native-source-early.mjs','scripts/test-ifs-official-mirrors.mjs','scripts/test-ifs-official-mirrors.py','scripts/ecmwf-transport.py','scripts/ingest-native-maps.py','.github/workflows/model-hourly.yml','.github/workflows/native-maps.yml']
 permissions:
   contents: read
 concurrency:
@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: node scripts/test-model-publication-read.mjs
       - run: node scripts/test-model-hourly.mjs
+      - run: node scripts/test-imagery-recovery.mjs
       - run: node scripts/test-ifs-fallback-coordinator.mjs
       - run: node scripts/test-ifs-source-early.mjs
       - run: node scripts/test-native-source-early.mjs

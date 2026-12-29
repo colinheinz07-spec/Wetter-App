@@ -1,5 +1,5 @@
 """Deterministic real HDF5/CRS/PNG regression tests; no network or publication."""
-import base64, datetime as dt, importlib.util, io, json, os, pathlib, tempfile
+import base64, datetime as dt, hashlib, importlib.util, io, json, os, pathlib, tempfile
 from unittest.mock import patch
 import h5py
 import numpy as np
@@ -55,13 +55,16 @@ try:
         def fix(previous):assert previous is None;return 'new',r
         with patch.object(m,'reflectivity',fix),patch.object(m,'satellite',lambda previous:('no_newer',None)):
             m.main();assert json.loads(p.read_text())['products']['reflectivity']==r
-        before=p.read_bytes()
+        before=p.read_bytes();meta=p.with_name('live-imagery.meta.json');before_meta=meta.read_bytes();decoded=json.loads(before_meta)
+        assert decoded['payloadSha256']==hashlib.sha256(before).hexdigest()
+        assert decoded['products']['reflectivity']['time']==r['time'] and decoded['products']['satellite']['time']==s['time']
+        assert decoded['products']['reflectivity']['pngSha256']==hashlib.sha256(base64.b64decode(r['png'])).hexdigest()
         with patch.object(m,'reflectivity',lambda previous:('new',rec('reflectivity',at(4,20)))),patch.object(m,'satellite',lambda previous:('no_newer',None)):
-            m.main();assert p.read_bytes()==before
+            m.main();assert p.read_bytes()==before and meta.read_bytes()==before_meta
         m.NOW=at(8,0)
         with patch.object(m,'reflectivity',lambda previous:('source_no_recent',None)),patch.object(m,'satellite',lambda previous:('source_no_recent',None)):
             try:m.main();raise AssertionError('stale must fail')
-            except RuntimeError:assert p.read_bytes()==before
+            except RuntimeError:assert p.read_bytes()==before and meta.read_bytes()==before_meta
 finally:os.chdir(orig)
 # WMS metadata, real PNG, no equal binary redownload.
 m.NOW=at(4,32)

@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import {imageryPublicationState,recoverImagery,IMAGERY_WORKFLOW} from './imagery-recovery.mjs';
+const slot=Date.parse('2026-12-29T05:00:00Z'),now=slot+5*60_000, hash='a'.repeat(64),item=age=>({time:new Date(now-age*60_000).toISOString(),pngSha256:hash,pngBytes:1});
+const manifest=(radar=5,sat=20)=>({schema:1,payloadSha256:hash,products:{reflectivity:item(radar),satellite:item(sat)}});
+assert.equal(imageryPublicationState(manifest(),now).state,'current');
+assert.deepEqual(imageryPublicationState(manifest(20,44),now).due,['reflectivity']);
+assert.deepEqual(imageryPublicationState(manifest(19,45),now).due,['satellite']);
+assert.equal(imageryPublicationState(manifest(-1,15),now).state,'invalid');
+assert.equal(imageryPublicationState({...manifest(),payloadSha256:'x'},now).state,'invalid');
+assert.equal(imageryPublicationState({...manifest(),products:{}},now).state,'behind');
+const response=d=>({status:200,ok:true,json:async()=>d});
+const run=(minutes,status='completed',event='schedule')=>({id:42,created_at:new Date(now-minutes*60_000).toISOString(),status,event});
+async function test(over={},state,writes){let calls=[];const args={slot,now,read:async(p,s)=>{assert.equal(p,'main/data/live-imagery.meta.json');assert.equal(s,slot);calls.push('read');return response(manifest(50,60));},recentRuns:async n=>{assert.equal(n,IMAGERY_WORKFLOW);calls.push('recent');return [run(30)];},activeRuns:async n=>{assert.equal(n,IMAGERY_WORKFLOW);calls.push('active');return [];},dispatch:async(n,x)=>{calls.push('dispatch');assert.equal(n,IMAGERY_WORKFLOW);assert.deepEqual(x,{});},log:()=>{},...over};const result=await recoverImagery(args);assert.equal(result.state,state);assert.equal(calls.filter(x=>x==='dispatch').length,writes);return calls;}
+assert.deepEqual(await test({},'dispatched',1),['read','recent','active','dispatch']);
+await test({read:async()=>response(manifest())},'already_current',0);
+await test({read:async()=>({ok:false,status:404})},'dispatched',1);
+await test({read:async()=>response({})},'publication_unknown',0);
+await test({read:async()=>({ok:false,status:429})},'publication_unknown',0);
+await test({read:async()=>{throw Error('network');}},'publication_unknown',0);
+await test({recentRuns:async()=>[run(2)]},'running_or_recent',0);
+await test({recentRuns:async()=>[run(30,'queued')]},'running_or_recent',0);
+await test({recentRuns:async()=>[run(30,'in_progress','pull_request')]},'dispatched',1);
+await test({recentRuns:async()=>[] ,activeRuns:async()=>[run(60,'queued')]},'running',0);
+await test({activeRuns:async()=>{throw Error('history unavailable');}},'unknown_history',0);
+await test({recentRuns:async()=>[{}]},'unknown_history',0);
+let post=0;await test({dispatch:async()=>{post++;throw Error('ambiguous');}},'dispatch_failed',0);assert.equal(post,1);
+await test({now:slot+60*60_000},'outside_hour',0);
+console.log('PASS: independent hourly imagery recovery: true timestamps, stale/missing, safe unknown, active/recent, one POST, no duplicate; model path unaffected');

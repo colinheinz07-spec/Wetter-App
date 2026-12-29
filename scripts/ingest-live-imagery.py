@@ -1,6 +1,7 @@
 """Independent measured radar reflectivity and licensed MTG GeoColour imagery."""
 import base64
 import datetime as dt
+import hashlib
 import io
 import json
 import re
@@ -170,5 +171,16 @@ def main():
         print('Local validated imagery snapshot updated; Git publication pending',flush=True)
     else:
         print('No imagery publication change',flush=True)
+    # Compact metadata is linked to the exact published file, not the clock.
+    # Only the existing imagery producer creates it, in the same Git commit.
+    meta=Path('data/live-imagery.meta.json')
+    info={}
+    for key,item in products.items():
+        raw=base64.b64decode(item['png'],validate=True)
+        info[key]=dict(time=item['time'],pngSha256=hashlib.sha256(raw).hexdigest(),pngBytes=len(raw))
+    encoded=json.dumps(dict(schema=1,payloadSha256=hashlib.sha256(out.read_bytes()).hexdigest(),products=info),separators=(',',':'))
+    if not meta.exists() or meta.read_text()!=encoded:
+        temporary=meta.with_suffix('.tmp');temporary.write_text(encoded);temporary.replace(meta)
+        print('Local compact imagery metadata updated; Git publication pending',flush=True)
 
 if __name__=='__main__':main()

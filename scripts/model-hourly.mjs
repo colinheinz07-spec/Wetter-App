@@ -1,4 +1,5 @@
 import {publicationReader} from './model-publication-read.mjs';
+import {recoverImagery} from './imagery-recovery.mjs';
 import {pathToFileURL} from 'node:url';
 const HOUR=3600000, active=new Set(['queued','in_progress','waiting','pending','requested']);
 export const DATA_REPO='colinheinz07-spec/Wetter-App';
@@ -330,10 +331,11 @@ async function main(){
  };
  const indexReads=new Map();
  const readIndex=url=>{if(!indexReads.has(url))indexReads.set(url,(async()=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(10000)});const body=r.ok?await r.text():'';return {status:r.status,ok:r.ok,retryAfter:r.headers.get('Retry-After'),text:async()=>body};})());return indexReads.get(url);};
+ const readPublication=publicationReader({repo,token,log:x=>console.log(JSON.stringify(x))});
  const result=await coordinate({slot,now:Date.now(),repairBundles:true,sourceProbe,
   probe:opts=>probeIFSMain({...opts,read:readIndex}),probeShort:opts=>probeIFSShort({...opts,read:readIndex}),
   probeNative:opts=>probeNativeSentinels({...opts,head:url=>fetch(url,{method:'HEAD',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})}),
-  read:publicationReader({repo,token,log:x=>console.log(JSON.stringify(x))}),
+  read:readPublication,
   history:async workflow=>sourceProbe!==null?activeWorkflowRuns(api,workflow):(await api('workflows/'+workflow+'/runs?branch=main&per_page=30')).workflow_runs,
   jobs:id=>api('runs/'+id+'/jobs?per_page=100'),
   dispatch:(workflow,inputs)=>api('workflows/'+workflow+'/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs})}),
@@ -345,5 +347,13 @@ async function main(){
  const counts=result.rows.reduce((a,[,r])=>(a[r.state]=(a[r.state]||0)+1,a),{});
  console.log('model-hourly-summary '+JSON.stringify(counts));
  if(result.result.some(r=>['failed','unknown_history','unknown_active_lanes'].includes(r.state)))process.exitCode=1;
+ // A separate hourly backstop after mandatory model handling. It never
+ // changes their denominator, scheduling decisions or recovery status.
+ if(sourceProbe===null)await recoverImagery({slot,now:Date.now(),read:readPublication,
+  activeRuns:name=>activeWorkflowRuns(api,name),
+  recentRuns:async name=>{const r=await api('workflows/'+name+'/runs?branch=main&per_page=10');return r.workflow_runs;},
+  dispatch:(name,inputs)=>api('workflows/'+name+'/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs})}),
+  log:x=>console.log(JSON.stringify(x))
+ });
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)await main();
