@@ -3,21 +3,35 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '03,13,23,33,43,53 * * * *'
+  pull_request:
+    paths: ['scripts/ingest-live-imagery.py', 'scripts/test-live-imagery.py', '.github/workflows/live-imagery.yml']
   push:
     branches: [main]
-    paths: ['scripts/ingest-live-imagery.py', '.github/workflows/live-imagery.yml']
+    paths: ['scripts/ingest-live-imagery.py', 'scripts/test-live-imagery.py', '.github/workflows/live-imagery.yml']
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: live-imagery
+  group: ${{ github.event_name == 'pull_request' && format('live-imagery-pr-{0}', github.event.pull_request.number) || 'live-imagery' }}
   cancel-in-progress: false
 jobs:
+  quality:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y python3-h5py python3-numpy python3-pil python3-pyproj
+      - run: /usr/bin/python3 scripts/test-live-imagery.py
   import:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y python3-h5py python3-numpy python3-pil python3-pyproj
+      - run: /usr/bin/python3 scripts/test-live-imagery.py
       - run: /usr/bin/python3 scripts/ingest-live-imagery.py
       - name: Publish imagery
         run: |
