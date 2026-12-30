@@ -221,12 +221,56 @@ def validate_wind_grib(blob,run,hour,ec):
         ec.codes_release(gid)
 
 
+def cloud_index_entry(rows,run,hour,*,full=False):
+    candidates=[r for r in rows if isinstance(r,dict) and r.get('param')=='tcc']
+    if len(candidates)!=1:raise ValueError('Missing or duplicate alternate cloud field')
+    r=candidates[0]
+    expected=dict(domain='g',date=run.strftime('%Y%m%d'),time=run.strftime('%H%M'),
+                  expver='0001',type='fc',stream='oper',step=str(hour),levtype='sfc',param='tcc')
+    expected['class']='od'
+    if any(r.get(k)!=v for k,v in expected.items()) or r.get('levelist') not in (None,''):
+        raise ValueError('Wrong alternate cloud index identity')
+    start,length=r.get('_offset'),r.get('_length')
+    if type(start) is not int or type(length) is not int or start<0 or not 0<length<=MAX_TEMP2_BYTES:
+        raise ValueError('Invalid alternate cloud index range')
+    if full:
+        offsets=[]
+        for other in rows:
+            if not isinstance(other,dict):raise ValueError('Malformed alternate cloud index row')
+            o,n=other.get('_offset'),other.get('_length')
+            if type(o) is not int or type(n) is not int or o<0 or n<=0:raise ValueError('Malformed alternate cloud index range')
+            offsets.append((o,n))
+        offsets.sort()
+        if offsets[0][0]!=0 or any(o+n!=next_o for (o,n),(next_o,_) in zip(offsets,offsets[1:])):
+            raise ValueError('Noncontiguous alternate cloud index')
+    return r
+
+
+def validate_cloud_grib(blob,run,hour,ec):
+    if len(blob)<20 or blob[:4]!=b'GRIB' or blob[7]!=2 or int.from_bytes(blob[8:16],'big')!=len(blob) or blob[-4:]!=b'7777':
+        raise ValueError('Invalid alternate cloud GRIB framing')
+    gid=ec.codes_new_from_message(blob)
+    if gid is None:raise ValueError('Missing alternate cloud GRIB message')
+    try:
+        labels={'shortName':'tcc','typeOfLevel':'entireAtmosphere','units':'(0 - 1)','gridType':'regular_ll'}
+        numbers={'paramId':164,'level':0,'dataDate':int(run.strftime('%Y%m%d')),
+                 'dataTime':int(run.strftime('%H%M')),'startStep':hour,'endStep':hour}
+        if any(ec.codes_get(gid,k)!=v for k,v in labels.items()) or any(ec.codes_get_long(gid,k)!=v for k,v in numbers.items()):
+            raise ValueError('Wrong alternate cloud GRIB identity')
+        for k in ('iDirectionIncrementInDegrees','jDirectionIncrementInDegrees'):
+            if not math.isclose(ec.codes_get_double(gid,k),.25,rel_tol=0,abs_tol=1e-6):
+                raise ValueError('Wrong alternate cloud grid resolution')
+    finally:
+        ec.codes_release(gid)
+
+
 class TemperatureRangeRecovery:
     def __init__(self, fetch=get_mirror_once):
         self.fetch=fetch
         self.lock=threading.Lock()
         self.attempts=0
         self.wind_attempts=0 # at most one exact u10 recovery per importer
+        self.cloud_attempts=0 # at most two actual total-cloud range recoveries per compact IFS importer
         self.blocked=False
 
     def sample(self, ordinary, row, spec, run, hour, primary_base, ec, *, original_fetch=get):
@@ -314,6 +358,47 @@ class TemperatureRangeRecovery:
         return ordinary(row,spec,run,hour,blob=blob)
 
 
+    def cloud_sample(self,ordinary,row,spec,run,hour,primary_base,ec,*,original_fetch=get):
+        # Only the actual failed 0.25-degree IFS field; native 0.1 and AI unchanged.
+        suffix=f"{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{hour}h-oper-fc"
+        bases=tuple(origin+suffix for origin in IFS_ORIGINS)
+        original=row.get('_base',primary_base)
+        if primary_base!=bases[0] or original not in bases:
+            return ordinary(row,spec,run,hour)
+        try:
+            blob=original_fetch(original+'.grib2',int(row['_offset']),int(row['_length']))
+        except Exception as error:
+            if not transient_range_failure(error):
+                if isinstance(error,urllib.error.HTTPError) and (error.code in (401,403,429) or (error.headers and error.headers.get('Retry-After'))):
+                    with self.lock:self.blocked=True
+                raise
+            original_row=cloud_index_entry([row],run,hour)
+            alternate=bases[1] if original in (bases[0],bases[2]) else bases[2]
+            with self.lock:
+                if self.cloud_attempts>=2 or self.blocked:raise
+                self.cloud_attempts+=1
+                try:
+                    body=self.fetch(alternate+'.index')
+                    rows=[json.loads(line) for line in body.splitlines() if line.strip()]
+                    selected=cloud_index_entry(rows,run,hour,full=True)
+                    # Current official mirrors were proven byte-identical. Do
+                    # not attempt a different layout for this newly enabled field.
+                    # Always independently obtain offsets from the alternate index.
+                    if any(selected[k]!=original_row[k] for k in ('_offset','_length')):
+                        raise ValueError('Alternate cloud range identity differs')
+                    selected={**selected,'_base':alternate}
+                    blob=self.fetch(alternate+'.grib2',selected['_offset'],selected['_length'])
+                    validate_cloud_grib(blob,run,hour,ec)
+                    result=ordinary(selected,spec,run,hour,blob=blob)
+                except urllib.error.HTTPError as failure:
+                    if failure.code in (401,403,429) or (failure.headers and failure.headers.get('Retry-After')):
+                        self.blocked=True
+                    raise
+                print(f'IFS cloud range recovered at +{hour} via {alternate}.grib2',flush=True)
+                return result
+        return ordinary(row,spec,run,hour,blob=blob)
+
+
 def load_ingester():
     api=runpy.run_path(str(Path(__file__).with_name('ingest-ifs.py')))
     namespace=api['get'].__globals__
@@ -330,6 +415,8 @@ def load_ingester():
     recovery=TemperatureRangeRecovery()
     def sample(row,spec,run,hour):
         if namespace['PRODUCT']=='ifs':
+            if spec==('cloud',100,0) and namespace['NATIVE_STEP'] is None:
+                return recovery.cloud_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
             return recovery.sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
         return ordinary_sample(row,spec,run,hour)
     namespace['sample']=sample
