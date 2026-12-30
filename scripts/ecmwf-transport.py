@@ -87,8 +87,9 @@ def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
     raise missing[-1]
 
 
-# Only the independently checked 2 m temperature field uses range recovery.
-# Other fields and the normal three-attempt transport are unchanged.
+# Independently checked 2 m temperature and the 0.25-degree 10 m eastward
+# wind component use narrowly bounded alternate-origin recovery. Every other
+# field and the normal three-attempt transport are unchanged.
 MAX_TEMP2_ALTERNATES=4
 MAX_INDEX_BYTES=128000
 MAX_TEMP2_BYTES=2*1024*1024
@@ -177,14 +178,60 @@ def validate_temperature_grib(blob, run, hour, ec):
         ec.codes_release(gid)
 
 
+def wind_index_entry(rows,run,hour,*,full=False):
+    candidates=[r for r in rows if isinstance(r,dict) and r.get('param')=='10u']
+    if len(candidates)!=1:raise ValueError('Missing or duplicate alternate u10 field')
+    r=candidates[0]
+    expected=dict(domain='g',date=run.strftime('%Y%m%d'),time=run.strftime('%H%M'),
+                  expver='0001',type='fc',stream='oper',step=str(hour),levtype='sfc',param='10u')
+    expected['class']='od'
+    if any(r.get(k)!=v for k,v in expected.items()) or r.get('levelist') not in (None,''):
+        raise ValueError('Wrong alternate u10 index identity')
+    start,length=r.get('_offset'),r.get('_length')
+    if type(start) is not int or type(length) is not int or start<0 or not 0<length<=MAX_TEMP2_BYTES:
+        raise ValueError('Invalid alternate u10 index range')
+    if full:
+        offsets=[]
+        for other in rows:
+            if not isinstance(other,dict):raise ValueError('Malformed alternate u10 index row')
+            o,n=other.get('_offset'),other.get('_length')
+            if type(o) is not int or type(n) is not int or o<0 or n<=0:raise ValueError('Malformed alternate u10 index range')
+            offsets.append((o,n))
+        offsets.sort()
+        if offsets[0][0]!=0 or any(o+n!=next_o for (o,n),(next_o,_) in zip(offsets,offsets[1:])):
+            raise ValueError('Noncontiguous alternate u10 index')
+    return r
+
+
+def validate_wind_grib(blob,run,hour,ec):
+    if len(blob)<20 or blob[:4]!=b'GRIB' or blob[7]!=2 or int.from_bytes(blob[8:16],'big')!=len(blob) or blob[-4:]!=b'7777':
+        raise ValueError('Invalid alternate u10 GRIB framing')
+    gid=ec.codes_new_from_message(blob)
+    if gid is None:raise ValueError('Missing alternate u10 GRIB message')
+    try:
+        labels={'shortName':'10u','typeOfLevel':'heightAboveGround','units':'m s**-1','gridType':'regular_ll'}
+        numbers={'paramId':165,'level':10,'dataDate':int(run.strftime('%Y%m%d')),
+                 'dataTime':int(run.strftime('%H%M')),'startStep':hour,'endStep':hour}
+        if any(ec.codes_get(gid,k)!=v for k,v in labels.items()) or any(ec.codes_get_long(gid,k)!=v for k,v in numbers.items()):
+            raise ValueError('Wrong alternate u10 GRIB identity')
+        for k in ('iDirectionIncrementInDegrees','jDirectionIncrementInDegrees'):
+            if not math.isclose(ec.codes_get_double(gid,k),.25,rel_tol=0,abs_tol=1e-6):
+                raise ValueError('Wrong alternate u10 grid resolution')
+    finally:
+        ec.codes_release(gid)
+
+
 class TemperatureRangeRecovery:
     def __init__(self, fetch=get_mirror_once):
         self.fetch=fetch
         self.lock=threading.Lock()
         self.attempts=0
+        self.wind_attempts=0 # at most one exact u10 recovery per importer
         self.blocked=False
 
     def sample(self, ordinary, row, spec, run, hour, primary_base, ec, *, original_fetch=get):
+        if spec==('u10',1,0) and '/ifs/0p25/oper/' in row.get('_base',primary_base):
+            return self.wind_sample(ordinary,row,spec,run,hour,primary_base,ec,original_fetch=original_fetch)
         if spec[0]!='temp2':
             return ordinary(row,spec,run,hour)
         original=row.get('_base',primary_base)
@@ -222,6 +269,47 @@ class TemperatureRangeRecovery:
                         self.blocked=True
                     raise
                 print(f'IFS temperature range recovered at +{hour} via {alternate}.grib2',flush=True)
+                return result
+        return ordinary(row,spec,run,hour,blob=blob)
+
+
+    def wind_sample(self,ordinary,row,spec,run,hour,primary_base,ec,*,original_fetch=get):
+        # Only the actual failed 0.25-degree IFS field; native 0.1 and AI unchanged.
+        suffix=f"{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{hour}h-oper-fc"
+        bases=tuple(origin+suffix for origin in IFS_ORIGINS)
+        original=row.get('_base',primary_base)
+        if primary_base!=bases[0] or original not in bases:
+            return ordinary(row,spec,run,hour)
+        try:
+            blob=original_fetch(original+'.grib2',int(row['_offset']),int(row['_length']))
+        except Exception as error:
+            if not transient_range_failure(error):
+                if isinstance(error,urllib.error.HTTPError) and (error.code in (401,403,429) or (error.headers and error.headers.get('Retry-After'))):
+                    with self.lock:self.blocked=True
+                raise
+            original_row=wind_index_entry([row],run,hour)
+            alternate=bases[1] if original in (bases[0],bases[2]) else bases[2]
+            with self.lock:
+                if self.wind_attempts>=1 or self.blocked:raise
+                self.wind_attempts+=1
+                try:
+                    body=self.fetch(alternate+'.index')
+                    rows=[json.loads(line) for line in body.splitlines() if line.strip()]
+                    selected=wind_index_entry(rows,run,hour,full=True)
+                    # Current official mirrors were proven byte-identical. Do
+                    # not attempt a different layout for this newly enabled field.
+                    # Always independently obtain offsets from the alternate index.
+                    if any(selected[k]!=original_row[k] for k in ('_offset','_length')):
+                        raise ValueError('Alternate u10 range identity differs')
+                    selected={**selected,'_base':alternate}
+                    blob=self.fetch(alternate+'.grib2',selected['_offset'],selected['_length'])
+                    validate_wind_grib(blob,run,hour,ec)
+                    result=ordinary(selected,spec,run,hour,blob=blob)
+                except urllib.error.HTTPError as failure:
+                    if failure.code in (401,403,429) or (failure.headers and failure.headers.get('Retry-After')):
+                        self.blocked=True
+                    raise
+                print(f'IFS u10 range recovered at +{hour} via {alternate}.grib2',flush=True)
                 return result
         return ordinary(row,spec,run,hour,blob=blob)
 

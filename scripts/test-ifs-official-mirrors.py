@@ -141,3 +141,52 @@ assert recovery.attempts==0
 assert recovery.sample(lambda *args,**kwargs:kwargs['blob'],original,spec,r,0,base,Decoder(),original_fetch=good_range)==blob
 assert transport['NoMirrorRedirect']().redirect_request(None,None,None,None,None,None) is None
 print('PASS bounded independent 2t range recovery, exact metadata/GRIB identity and request/attempt/provider block guards')
+
+# Exact source 2026-12-30 06 UTC +6h, 0.25° eastward 10m wind.
+# Primary and GCS index SHA256 1a17a8343bcb77a05b1e41292ac41ede21912e5f12cd0d154e459f2eda57e0fc.
+# 191 contiguous ranges, u10 20505489+732324, exact primary/GCS GRIB SHA
+# 2a43ea18c385c356eb4015c46fb201e64ae66666c7102b0e9f502e88725651a6.
+wr=dt.datetime(2026,12,30,6,tzinfo=dt.timezone.utc);wh=6
+wsuffix='20261230/06z/ifs/0p25/oper/20261230060000-6h-oper-fc'
+wb='https://data.ecmwf.int/forecasts/'+wsuffix;wg=gcs+wsuffix
+wspec=('u10',1,0)
+wrow=dict(domain='g',date='20261230',time='0600',expver='0001',type='fc',stream='oper',step='6',levtype='sfc',param='10u',_offset=0,_length=len(blob))
+wrow['class']='od'
+wlabels=dict(shortName='10u',paramId=165,level=10,units='m s**-1',dataDate=20261230,dataTime=600,startStep=6,endStep=6)
+def wscenario(rows=None,initial=None,alt_error=None,changes=None,source=None,success=False):
+ calls=[];dec=Decoder({**wlabels,**(changes or {})});source=source or {**wrow,'_base':wb};rows=[wrow] if rows is None else rows
+ def fetch(url,*args):
+  calls.append((url,*args))
+  if alt_error:raise alt_error
+  if url.endswith('.index'):return ('\n'.join(json.dumps(x) for x in rows)+'\n').encode()
+  return blob
+ def ordinary(row,spec,run,hour,*,blob=None):
+  calls.append(('sample',row['_base'],spec[0],blob is not None));return spec[0],blob
+ def original_fetch(url,offset,length):
+  calls.append(('range',url,offset,length))
+  if success:return blob
+  raise initial or http.client.RemoteDisconnected('Remote end closed connection without response')
+ rec=Recovery(fetch)
+ return lambda:rec.sample(ordinary,source,wspec,wr,wh,wb,dec,original_fetch=original_fetch),calls,dec,rec
+f,c,d,rec=wscenario();assert f()==('u10',blob);assert c==[('range',wb+'.grib2',0,len(blob)),(wg+'.index',),(wg+'.grib2',0,len(blob)),('sample',wg,'u10',True)]
+assert rec.wind_attempts==1 and rec.attempts==0 and d.released==1;rejected(f);assert rec.wind_attempts==1 and len(c)==5
+f,c,d,rec=wscenario(success=True);assert f()==('u10',blob) and len(c)==2 and rec.wind_attempts==0 and d.released==0
+for mod in [dict(date='20261229'),dict(time='1200'),dict(step='3'),dict(levtype='pl'),dict(param='10v'),dict(_offset=5),dict(_length=len(blob)+1),dict(domain='r'),dict(expver='0002')]:
+ f,c,d,rec=wscenario(rows=[{**wrow,**mod}]);rejected(f);assert len(c)==2 and rec.wind_attempts==1
+for rows in [[wrow,wrow],[wrow,{**wrow,'param':'2d','_offset':len(blob)-1}],[wrow,{**wrow,'param':'2d','_offset':len(blob)+1}]]:
+ f,c,d,rec=wscenario(rows=rows);rejected(f);assert len(c)==2
+for mod in [dict(shortName='10v'),dict(paramId=166),dict(level=2),dict(units='km h**-1'),dict(dataDate=20261229),dict(dataTime=1200),dict(startStep=3),dict(endStep=3),dict(iDirectionIncrementInDegrees=.1),dict(jDirectionIncrementInDegrees=.1)]:
+ f,c,d,rec=wscenario(changes=mod);rejected(f);assert len(c)==3 and d.released==1
+for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+ f,c,d,rec=wscenario(initial=fault);rejected(f);assert len(c)==1 and rec.wind_attempts==0
+for fault in [error(401),error(403),error(429),error(503,'30')]:
+ f,c,d,rec=wscenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.wind_attempts==1 and rec.blocked
+f,c,d,rec=wscenario(source={**wrow,'_base':wb.replace('/0p25/','/0p1/')});assert f()==('u10',None) and len(c)==1 and rec.wind_attempts==0
+for field in ('v10','slp','gust'):
+ rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternate request')))
+ assert rec.sample(lambda row,spec,*args:spec[0],{**wrow,'_base':wb},(field,1,0),wr,wh,wb,Decoder(wlabels),original_fetch=lambda *_:(_ for _ in ()).throw(AssertionError('unexpected intercept')))==field
+ assert rec.wind_attempts==rec.attempts==0
+rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternate request')))
+assert isinstance(rejected(lambda:rec.sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**wrow,'_base':wb},wspec,wr,wh,wb,Decoder(wlabels),original_fetch=lambda *_:blob)),TimeoutError)
+assert rec.wind_attempts==rec.attempts==0
+print('PASS bounded independent u10 recovery, exact contiguous alternate index and GRIB height/units/run/grid, one recovery per importer, unaffected fields/0.1°, no provider-block bypass.')
