@@ -14,6 +14,7 @@ import http.client
 import json
 import re
 import runpy
+import shutil
 from pathlib import Path
 import numpy as np
 
@@ -26,6 +27,12 @@ DIAGNOSTICS=runpy.run_path(str(HERE/'severe-indices.py'))['add_diagnostics']
 # packet serves the long horizon using the exact same processed map inputs.
 GFS_DE_EXTENDED_HOURS=tuple(range(0,385,3))
 GFS_DE_EXTENDED_FIELDS=CORE|{'gust','winddir','rh2','ptype','snowdepth','snowWaterTotal','snowline','freezing','tground'}
+# Sparse native IFS snow event endpoint product, independent of the legacy
+# forecast packet cadence. No new source or map requests.
+IFS_SNOW_EVENT_FIELDS={'temp2','rainTotal','snowWaterTotal'}
+IFS_SNOW_EVENT_LIMIT=8*1024*1024
+IFS_SNOW_EVENT_TILE_LIMIT=256*1024
+
 
 
 def germany_hours(model):
@@ -46,12 +53,56 @@ class Maps:
         self.point_hours=set(point_hours)
         self.points=runpy.run_path(str(HERE/'native-point.py'))['PointTiles'](self.root,model,run,self.meta['generated'],point_hours,extrema=6 if model.startswith('ICON-') else None,profile_horizon=36) if points else None
         self.extended_points=None
+        self.snow_event_points=None
+        self.snow_event_hours=()
         if extended_points:
             if model!='GFS' or not set(GFS_DE_EXTENDED_HOURS)<=set(hours):
                 raise ValueError('GFS DE extended point product requires every three-hour step through +384')
             tile_writer=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
             self.extended_points=tile_writer(self.root/'extended',model,run,self.meta['generated'],list(GFS_DE_EXTENDED_HOURS),size=12)
             self.meta['extendedPointHorizonHours']=GFS_DE_EXTENDED_HOURS[-1]
+
+    def enable_ifs_snow_event_points(self,source,step,hours):
+        """Optional compact point evidence from already packed native IFS fields.
+
+        Only original 3h leads. Existing map and hourly/6h point products
+        remain untouched. Entire optional evidence omitted on any failure.
+        """
+        native=tuple(h for h in hours if h<=144)
+        if self.meta['model']!='IFS' or source not in ('ifs-de','ifs-short-de','ifs-fallback-de','ifs-short-fallback-de') or step not in (.1,.25) or len(native)<2 or native!=tuple(range(0,native[-1]+1,3)):
+            return
+        self.snow_event_hours=native
+        try:
+            writer=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
+            self.snow_event_points=writer(self.root/'snow-event', 'IFS',self.meta['run'],self.meta['generated'],list(native),required=IFS_SNOW_EVENT_FIELDS)
+            self.snow_event_points.meta.update(product='regional-ifs-snow-ledger-v1',sourceProduct=source,sourceResolutionDegrees=step,sourceMapSchema=2,packing='int16-nearest',sourceMapGenerated=self.meta['generated'])
+        except Exception as error:self.disable_ifs_snow_event_points(error)
+
+    def disable_ifs_snow_event_points(self,error):
+        if self.snow_event_points:
+            writer=self.snow_event_points
+            self.snow_event_points=None
+            writer.temp.cleanup()
+            shutil.rmtree(writer.output,ignore_errors=True)
+        self.meta.pop('snowEventLedger',None)
+        print('Optional regional IFS snow evidence unavailable: '+type(error).__name__,flush=True)
+
+    def add_ifs_snow_event_points(self,grid,h,frame,scales):
+        if self.snow_event_points and h in self.snow_event_hours:
+            try:
+                writer=self.snow_event_points
+                if abs(grid['step']-writer.meta['sourceResolutionDegrees'])>1e-8:raise ValueError('Snow source grid resolution changed')
+                writer.add(grid,h,{k:frame[k] for k in IFS_SNOW_EVENT_FIELDS if k in frame},scales)
+            except Exception as error:self.disable_ifs_snow_event_points(error)
+
+    def finish_ifs_snow_event_points(self):
+        if not self.snow_event_points:return
+        try:
+            writer=self.snow_event_points;writer.finish()
+            files=list(writer.output.glob('point-*.json.gz'));size=sum(p.stat().st_size for p in files)+(writer.output/'point-index.json').stat().st_size
+            if not files or size>IFS_SNOW_EVENT_LIMIT or max(p.stat().st_size for p in files)>IFS_SNOW_EVENT_TILE_LIMIT:raise ValueError('Snow evidence exceeds optional payload budget')
+            self.meta['snowEventLedger']={'schema':1,'product':'regional-ifs-snow-ledger-v1','path':'snow-event/point-index.json','sourceProduct':writer.meta['sourceProduct'],'sourceResolutionDegrees':writer.meta['sourceResolutionDegrees'],'sourceMapGenerated':self.meta['generated'],'hours':list(self.snow_event_hours),'tileSize':writer.meta['tileSize'],'compressedBytes':size}
+        except Exception as error:self.disable_ifs_snow_event_points(error)
 
     def record_icon_source_grid(self, provenance):
         """Add remap provenance to both map and point manifests, not packet shapes."""
@@ -119,12 +170,14 @@ class Maps:
         if not available:raise ValueError(f'Empty map +{h}')
         if self.points and h in self.point_hours:self.points.add(grid,h,{k:frame[k] for k in available},self.meta['scales'])
         self.add_extended_points(grid,h,{k:frame[k] for k in available},self.meta['scales'])
+        self.add_ifs_snow_event_points(grid,h,{k:frame[k] for k in available},self.meta['scales'])
     def add_extended_points(self,grid,h,frame,scales):
         if self.extended_points and h in GFS_DE_EXTENDED_HOURS:
             self.extended_points.add(grid,h,{k:frame[k] for k in frame if k in GFS_DE_EXTENDED_FIELDS},scales)
 
     def finish(self):
         if set(self.meta['frames'])!={str(h) for h in self.meta['hours']}:raise ValueError('Missing map step')
+        self.finish_ifs_snow_event_points()
         (self.root/'index.json').write_text(json.dumps(self.meta,separators=(',',':')))
         if self.points:self.points.finish()
         if self.extended_points:self.extended_points.finish()
@@ -443,6 +496,8 @@ def main():
         # regional hourly packets are unavailable; no coarse time interpolation.
         hourly_points=gfs and args.germany
         writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None,extended_points=hourly_points and not args.max_steps)
+        if args.germany and model in ('ifs','ifs-short') and not args.max_steps:
+            writer.enable_ifs_snow_event_points(model+('-fallback' if args.ifs_fallback else '')+'-de',step,hours)
         if args.ifs_fallback:
             provenance=dict(sourceProduct=model+'-fallback'+('-de' if args.germany else ''),sourceResolutionDegrees=.25)
             writer.meta.update(provenance)
