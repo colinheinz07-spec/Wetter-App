@@ -190,3 +190,49 @@ rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternat
 assert isinstance(rejected(lambda:rec.sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**wrow,'_base':wb},wspec,wr,wh,wb,Decoder(wlabels),original_fetch=lambda *_:blob)),TimeoutError)
 assert rec.wind_attempts==rec.attempts==0
 print('PASS bounded independent u10 recovery, exact contiguous alternate index and GRIB height/units/run/grid, one recovery per importer, unaffected fields/0.1°, no provider-block bypass.')
+
+# 30 Dec 12 UTC IFS compact +24/+30 total cloud: exact source range
+# independently retrieved after the observed remote disconnects. +24: 17251847+469579,
+# +30: 19830371+466579. Actual primary/GCS GRIB SHA256 respectively
+# 628f20ef5716416bbc8b2e62228517077dbac3b1a28ee46f0124aff1f4126774
+# 31e2cbd4e20f7cba7c8cf131d82cddc8fb9db9c00485c971f7f5b262b08dcf71.
+# Network-free transport controls use an explicitly synthetic framed message.
+cr=dt.datetime(2026,12,30,12,tzinfo=dt.timezone.utc);ch=24
+csuffix='20261230/12z/ifs/0p25/oper/20261230120000-24h-oper-fc'
+cb='https://data.ecmwf.int/forecasts/'+csuffix;cg=gcs+csuffix
+cspec=('cloud',100,0)
+crow=dict(domain='g',date='20261230',time='1200',expver='0001',type='fc',stream='oper',step='24',levtype='sfc',param='tcc',_offset=0,_length=len(blob));crow['class']='od'
+clabels=dict(shortName='tcc',paramId=164,typeOfLevel='entireAtmosphere',level=0,units='(0 - 1)',dataDate=20261230,dataTime=1200,startStep=24,endStep=24)
+def cscenario(rows=None,initial=None,alt_error=None,changes=None,source=None,success=False):
+ calls=[];dec=Decoder({**clabels,**(changes or {})});source=source or {**crow,'_base':cb};rows=[crow] if rows is None else rows
+ def fetch(url,*args):
+  calls.append((url,*args))
+  if alt_error:raise alt_error
+  if url.endswith('.index'):return ('\n'.join(json.dumps(x) for x in rows)+'\n').encode()
+  return blob
+ def ordinary(row,spec,run,hour,*,blob=None):
+  calls.append(('sample',row['_base'],spec[0],blob is not None));return spec[0],blob
+ def original_fetch(url,offset,length):
+  calls.append(('range',url,offset,length))
+  if success:return blob
+  raise initial or http.client.RemoteDisconnected('Remote end closed connection without response')
+ rec=Recovery(fetch)
+ return lambda:rec.cloud_sample(ordinary,source,cspec,cr,ch,cb,dec,original_fetch=original_fetch),calls,dec,rec
+f,c,d,rec=cscenario();assert f()==('cloud',blob);assert c==[('range',cb+'.grib2',0,len(blob)),(cg+'.index',),(cg+'.grib2',0,len(blob)),('sample',cg,'cloud',True)]
+assert f()==('cloud',blob);assert rec.cloud_attempts==2 and rec.attempts==rec.wind_attempts==0 and d.released==2;rejected(f);assert rec.cloud_attempts==2 and len(c)==9
+f,c,d,rec=cscenario(success=True);assert f()==('cloud',blob) and len(c)==2 and rec.cloud_attempts==0
+for mod in [dict(date='20261229'),dict(time='0600'),dict(step='30'),dict(levtype='pl'),dict(param='lcc'),dict(_offset=5),dict(_length=len(blob)+1),dict(domain='r'),dict(expver='0002')]:
+ f,c,d,rec=cscenario(rows=[{**crow,**mod}]);rejected(f);assert len(c)==2
+for rows in [[crow,crow],[crow,{**crow,'param':'2d','_offset':len(blob)-1}],[crow,{**crow,'param':'2d','_offset':len(blob)+1}]]:
+ f,c,d,rec=cscenario(rows=rows);rejected(f);assert len(c)==2
+for mod in [dict(shortName='lcc'),dict(paramId=166),dict(typeOfLevel='heightAboveGround'),dict(level=2),dict(units='%'),dict(dataDate=20261229),dict(dataTime=600),dict(startStep=30),dict(endStep=30),dict(iDirectionIncrementInDegrees=.1),dict(jDirectionIncrementInDegrees=.1)]:
+ f,c,d,rec=cscenario(changes=mod);rejected(f);assert len(c)==3 and d.released==1
+for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+ f,c,d,rec=cscenario(initial=fault);rejected(f);assert len(c)==1 and rec.cloud_attempts==0
+for fault in [error(401),error(403),error(429),error(503,'30')]:
+ f,c,d,rec=cscenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.cloud_attempts==1 and rec.blocked
+f,c,d,rec=cscenario(source={**crow,'_base':cb.replace('/0p25/','/0p1/')});assert f()==('cloud',None) and len(c)==1 and rec.cloud_attempts==0
+rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternate request')))
+assert isinstance(rejected(lambda:rec.cloud_sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**crow,'_base':cb},cspec,cr,ch,cb,Decoder(clabels),original_fetch=lambda *_:blob)),TimeoutError)
+assert rec.cloud_attempts==0
+print('PASS bounded independent total-cloud recovery (2 per compact IFS importer), exact index/range/GRIB identity, unaffected native/AI and no provider-block bypass.')
