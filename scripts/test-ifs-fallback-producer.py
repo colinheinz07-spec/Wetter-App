@@ -11,7 +11,9 @@ class Clock(dt.datetime):
 clock=SimpleNamespace(datetime=Clock,timezone=dt.timezone,timedelta=dt.timedelta)
 class Writer:
  def __init__(self,path,model,run,hours,points,**kwargs):
-  self.meta={'model':model,'run':run,'hours':hours};self.points=SimpleNamespace(meta={}) if points else None;self.steps=[];writes.append(self)
+  self.meta={'model':model,'run':run,'hours':hours};self.points=SimpleNamespace(meta={}) if points else None;self.steps=[];self.snow_event_requests=[];writes.append(self)
+ def enable_ifs_snow_event_points(self,source,step,hours):
+  self.snow_event_requests.append((source,step,list(hours)))
  def add(self,g,h,data,scales):self.steps.append(h);self.meta['grid']=g
  def finish(self):pass
 
@@ -43,6 +45,7 @@ for regional in (False,True):
   state,reads,writes=run_case(regional,fallback);assert state=='success',(state,reads)
   w=writes[0];expected=list(range(0,145,3))+list(range(150,361,6)) if regional else list(range(0,241,6))
   assert w.steps==expected and w.meta['grid']['step']==(.25 if fallback else .1)
+  assert w.snow_event_requests==([('ifs-fallback-de' if fallback else 'ifs-de',.25 if fallback else .1,expected)] if regional else [])
   assert set(r[0] for r in reads)==({'combined'} if fallback else {'split'})
   if fallback:
    assert w.meta['sourceProduct']=='ifs-fallback'+('-de' if regional else '') and w.meta['sourceResolutionDegrees']==.25
@@ -58,6 +61,7 @@ for regional in (False,True):
   state,reads,writes=run_case(regional,fallback,short=True);assert state=='success',(state,reads)
   w=writes[0];assert w.steps==(list(range(0,145,3)) if regional else list(range(0,91,6)))
   assert w.meta['grid']['step']==(.25 if fallback else .1)
+  assert w.snow_event_requests==([('ifs-short-fallback-de' if fallback else 'ifs-short-de',.25 if fallback else .1,w.steps)] if regional else [])
   assert all(r[1]==short_cycle for r in reads)
   assert set(r[0] for r in reads)==({'combined'} if fallback else {'split'})
   if fallback:
