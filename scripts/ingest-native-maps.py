@@ -55,6 +55,7 @@ class Maps:
         self.extended_points=None
         self.snow_event_points=None
         self.snow_event_hours=()
+        self.d2_snow_ledger=None
         if extended_points:
             if model!='GFS' or not set(GFS_DE_EXTENDED_HOURS)<=set(hours):
                 raise ValueError('GFS DE extended point product requires every three-hour step through +384')
@@ -103,6 +104,26 @@ class Maps:
             if not files or size>IFS_SNOW_EVENT_LIMIT or max(p.stat().st_size for p in files)>IFS_SNOW_EVENT_TILE_LIMIT:raise ValueError('Snow evidence exceeds optional payload budget')
             self.meta['snowEventLedger']={'schema':1,'product':'regional-ifs-snow-ledger-v1','path':'snow-event/point-index.json','sourceProduct':writer.meta['sourceProduct'],'sourceResolutionDegrees':writer.meta['sourceResolutionDegrees'],'sourceMapGenerated':self.meta['generated'],'hours':list(self.snow_event_hours),'tileSize':writer.meta['tileSize'],'compressedBytes':size}
         except Exception as error:self.disable_ifs_snow_event_points(error)
+
+    def enable_d2_snow_ledger(self):
+        try:
+            self.d2_snow_ledger=runpy.run_path(str(HERE/'native-d2-snow-ledger.py'))['D2SnowLedger'](self.root,self.meta)
+        except Exception as error:self.disable_d2_snow_ledger(error)
+
+    def disable_d2_snow_ledger(self,error):
+        ledger=self.d2_snow_ledger;self.d2_snow_ledger=None
+        if ledger:
+            ledger.close()
+            shutil.rmtree(self.root/'snow-event',ignore_errors=True)
+        self.meta.pop('snowEventLedger',None)
+        print('Optional regional D2 snow evidence unavailable: '+type(error).__name__,flush=True)
+
+    def finish_d2_snow_ledger(self):
+        if self.d2_snow_ledger:
+            try:
+                self.d2_snow_ledger.finish()
+                self.d2_snow_ledger.close();self.d2_snow_ledger=None
+            except Exception as error:self.disable_d2_snow_ledger(error)
 
     def record_icon_source_grid(self, provenance):
         """Add remap provenance to both map and point manifests, not packet shapes."""
@@ -164,13 +185,23 @@ class Maps:
             self.meta['scales'][field]=scale
             # Separate fields keep the mobile download proportional to the selected layer.
             packet=dict(schema=2,run=self.meta['run'],generated=self.meta['generated'],hour=h,field=field,values=packed)
-            with gzip.open(self.root/f'{h}-{field}.json.gz','wt',compresslevel=5) as f:json.dump(packet,f,separators=(',',':'))
+            path=self.root/f'{h}-{field}.json.gz'
+            written=False
+            if self.d2_snow_ledger and field in ('snowConTotal','snowGspTotal','temp2','ww','rainTotal'):
+                try:
+                    self.d2_snow_ledger.write(path,packet);written=True
+                except Exception as error:self.disable_d2_snow_ledger(error)
+            if not written:
+                with gzip.open(path,'wt',compresslevel=5) as f:json.dump(packet,f,separators=(',',':'))
             available.append(field)
         self.meta['frames'][str(h)]=available
         if not available:raise ValueError(f'Empty map +{h}')
         if self.points and h in self.point_hours:self.points.add(grid,h,{k:frame[k] for k in available},self.meta['scales'])
         self.add_extended_points(grid,h,{k:frame[k] for k in available},self.meta['scales'])
         self.add_ifs_snow_event_points(grid,h,{k:frame[k] for k in available},self.meta['scales'])
+        if self.d2_snow_ledger:
+            try:self.d2_snow_ledger.add(grid,h,{k:frame[k] for k in available},self.meta['scales'])
+            except Exception as error:self.disable_d2_snow_ledger(error)
     def add_extended_points(self,grid,h,frame,scales):
         if self.extended_points and h in GFS_DE_EXTENDED_HOURS:
             self.extended_points.add(grid,h,{k:frame[k] for k in frame if k in GFS_DE_EXTENDED_FIELDS},scales)
@@ -178,6 +209,7 @@ class Maps:
     def finish(self):
         if set(self.meta['frames'])!={str(h) for h in self.meta['hours']}:raise ValueError('Missing map step')
         self.finish_ifs_snow_event_points()
+        self.finish_d2_snow_ledger()
         (self.root/'index.json').write_text(json.dumps(self.meta,separators=(',',':')))
         if self.points:self.points.finish()
         if self.extended_points:self.extended_points.finish()
@@ -457,6 +489,7 @@ def main():
         run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc)
         if not publishable_cycle(run,args.previous_run,model,smoke=bool(args.max_steps),minimum=args.minimum_run):return
         writer=Maps(args.output,cfg['name'],run.isoformat(),hours,points=not args.germany,core_hours=core_hours)
+        if args.germany and model=='icon-d2' and not args.max_steps:writer.enable_d2_snow_ledger()
         generated=api['model_data'](model,(stamp,offers),native=True,sink=writer.add,core_hours=core_hours)
         writer.record_icon_source_grid(generated.get('sourceGrid'))
     else:

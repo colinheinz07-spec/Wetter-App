@@ -35,3 +35,38 @@ with tempfile.TemporaryDirectory() as d:
  except ValueError:pass
  bad=create(root/'missing',True,True);assert (bad.root/'index.json').exists() and not (bad.root/'snow-event').exists() and 'snowEventLedger' not in json.loads((bad.root/'index.json').read_text())
 print('PASS optional regional snow evidence is lossless, existing native and full point packets unchanged, optional ledger dropped before warning bundle, missing data fail open, both native/fallback staging guards asserted.')
+
+# Original D2 Germany 06Z snapshot 27116b10607e86b858a8032f425f3ef0b1b3dac3,
+# source cell x202/y213 (7.84/50.56), published 08:38:51Z before user screenshot.
+# Exact original packed .1 mm / .1 C values; WW is integer.
+ledger=runpy.run_path(str(here/'native-d2-snow-ledger.py'));exact=ledger['exact_hour'];missing=ledger['MISSING'];
+actual={'21': {'rainTotal': 42, 'snowGspTotal': 0, 'snowConTotal': 13, 'ww': 85, 'temp2': 17}, '22': {'rainTotal': 43, 'snowGspTotal': 0, 'snowConTotal': 13, 'ww': 3, 'temp2': 16}, '35': {'rainTotal': 184, 'snowGspTotal': 115, 'snowConTotal': 15, 'ww': 73, 'temp2': 4}, '36': {'rainTotal': 190, 'snowGspTotal': 119, 'snowConTotal': 15, 'ww': 71, 'temp2': 7}, '37': {'rainTotal': 199, 'snowGspTotal': 119, 'snowConTotal': 16, 'ww': 61, 'temp2': 12}, '38': {'rainTotal': 214, 'snowGspTotal': 119, 'snowConTotal': 17, 'ww': 61, 'temp2': 26}, '39': {'rainTotal': 220, 'snowGspTotal': 119, 'snowConTotal': 20, 'ww': 71, 'temp2': 25}, '40': {'rainTotal': 230, 'snowGspTotal': 119, 'snowConTotal': 21, 'ww': 61, 'temp2': 21}, '41': {'rainTotal': 238, 'snowGspTotal': 119, 'snowConTotal': 21, 'ww': 61, 'temp2': 10}}
+def packed_at(h):return {k:np.array([v],np.int32) for k,v in actual[str(h)].items()}
+assert int(exact(packed_at(21),packed_at(22))[0])==0 # resolved solid water zero despite WW3 trace precipitation
+values=[int(exact(packed_at(h-1),packed_at(h))[0]) for h in range(36,42)]
+assert values==[616,139,100,300,112,0] and abs(sum(values)*ledger['SCALE']-.5068)<1e-10
+# Unknown phase and missing components remain missing, never inferred dry.
+a=packed_at(21); b=packed_at(22); b['snowConTotal'][0]=-32768
+assert int(exact(a,b)[0])==missing
+b['ww'][0]=71;assert int(exact(a,b)[0])==127 # 0.1mm solid fallback with actual snow WW
+b['ww'][0]=3; b['rainTotal'][0]=a['rainTotal'][0];assert int(exact(a,b)[0])==0
+# Source reset/temperature missing do not yield a fake amount.
+a=packed_at(35); b=packed_at(36); b['temp2'][0]=-32768;assert int(exact(a,b)[0])==missing
+# Actual tiny-grid full-horizon source writes every original map field
+# and must drop optional evidence, not core data, without the 600k reserve.
+def d2_create(root,enabled):
+ g=dict(west=7.8,south=50.5,step=.02,nx=2,ny=2,scale=.1,missing=-32768)
+ m=Maps(root,'ICON-D2','2026-12-31T06:00:00+00:00',list(range(49)),points=False);m.meta['generated']='2026-12-31T08:03:27+00:00';m.meta['sourceGrid']={'type':'unstructured_grid','mapping':'nearest-cell-center','uuid':'a'*32}
+ if enabled:m.enable_d2_snow_ledger()
+ for h in range(49):
+  vals={k:(h if k in ('rainTotal','snowGspTotal','snowConTotal') else 71 if k=='ww' else 0) for k in new['CORE']|ledger['FIELDS']}
+  if h==0:vals.pop('ww',None)
+  frame={k:base64.b64encode(np.full(4,v,dtype='<i2').tobytes()).decode() for k,v in vals.items()}
+  m.add(g,h,frame,{k:1 if k=='ww' else .1 for k in frame})
+ m.finish();return m
+with tempfile.TemporaryDirectory() as d:
+ root=pathlib.Path(d);a=d2_create(root/'old',False);b=d2_create(root/'new',True)
+ assert not (b.root/'snow-event').exists() and 'snowEventLedger' not in b.meta
+ for f in a.root.glob('*.json.gz'):assert gzip.decompress(f.read_bytes())==gzip.decompress((b.root/f.name).read_bytes())
+ assert a.meta==b.meta and check['check_size_with_optional_snow_event'](b.root)>0
+print('PASS actual D2 06Z Freilingen hourly snow evidence; zero/missing distinction; insufficient measured storage reserve preserves original native bytes')
