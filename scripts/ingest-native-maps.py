@@ -63,6 +63,13 @@ class Maps:
             self.extended_points=tile_writer(self.root/'extended',model,run,self.meta['generated'],list(GFS_DE_EXTENDED_HOURS),size=12)
             self.meta['extendedPointHorizonHours']=GFS_DE_EXTENDED_HOURS[-1]
 
+    def set_gfs_phase_basis(self,basis):
+        if self.meta['model']!='GFS' or basis!='gfs-phase-endstep-instant-v1':
+            raise ValueError('Invalid GFS phase provenance')
+        self.meta['ptypeBasis']=basis
+        for points in (self.points,self.extended_points):
+            if points:points.meta['ptypeBasis']=basis
+
     def enable_ifs_snow_event_points(self,source,step,hours):
         """Optional compact point evidence from already packed native IFS fields.
 
@@ -531,6 +538,7 @@ def main():
         writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None,extended_points=hourly_points and not args.max_steps)
         if args.germany and model in ('ifs','ifs-short') and not args.max_steps:
             writer.enable_ifs_snow_event_points(model+('-fallback' if args.ifs_fallback else '')+'-de',step,hours)
+        if gfs:writer.set_gfs_phase_basis(api['GFS_PHASE_BASIS'])
         if args.ifs_fallback:
             provenance=dict(sourceProduct=model+'-fallback'+('-de' if args.germany else ''),sourceResolutionDegrees=.25)
             writer.meta.update(provenance)

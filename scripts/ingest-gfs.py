@@ -21,6 +21,10 @@ BUCKET = 'https://noaa-gfs-bdp-pds.s3.amazonaws.com'
 HOURS = list(range(0, 241, 6))
 GRID = dict(west=-25., south=34., step=.5, nx=135, ny=75, scale=.1, missing=-32768)
 NATIVE_STEP = None
+# ptype is a categorical source observation at the forecast validity time.
+# Interval-average GRIB records are not endpoint phases.
+GFS_PHASE_BASIS = 'gfs-phase-endstep-instant-v1'
+GFS_PHASE_CODES = {192:1,193:3,194:8,195:5}
 X = GRID['west'] + np.arange(GRID['nx'])*GRID['step']
 Y = GRID['south'] + np.arange(GRID['ny'])*GRID['step']
 pack = runpy.run_path(str(Path(__file__).with_name('ingest-icon.py')))['pack']
@@ -118,6 +122,31 @@ def cumulative_at(hour,windows,history):
         return np.where(total>=prior-.15,np.maximum(total,prior),np.nan)
     return None
 
+def collect_phase_record(g,types,h):
+    # NOAA uses local GRIB2 discipline/category/number 0/1/192–195
+    # at surface. The same parameter can occur again as a time average.
+    # Consume both records, but retain ONLY the validity-time category.
+    discipline,cat,num,typ=(ec.codes_get_long(g,k) for k in ('discipline','parameterCategory','parameterNumber','typeOfFirstFixedSurface'))
+    code=GFS_PHASE_CODES.get(num)
+    if discipline!=0 or cat!=1 or typ!=1 or code is None:return False
+    if ec.codes_get(g,'stepType')!='instant' or ec.codes_get_long(g,'startStep')!=h or ec.codes_get_long(g,'endStep')!=h:return True
+    value=sample(g)
+    value=np.where(np.isin(value,[0,1]),value,np.nan)
+    if code in types:
+        # Conflicting duplicate categorical fields cannot establish a phase;
+        # order must not decide the result.
+        types[code]=np.where(types[code]==value,value,np.nan)
+    else:types[code]=value
+    return True
+
+def instantaneous_ptype(types):
+    # Missing phase categories do not prove zero precipitation or clear sky.
+    if set(types)!=set(GFS_PHASE_CODES.values()):return None
+    p=np.zeros_like(types[1]);valid=np.logical_and.reduce([np.isfinite(types[c]) for c in GFS_PHASE_CODES.values()])
+    for code in (1,5,8,3):p[types[code]==1]=code
+    p[(types[1]==1)&(types[5]==1)&(p==5)]=7
+    return np.where(valid,p,np.nan)
+
 def frame(run,h,previous):
     fields={};types={};accum={}
     with tempfile.TemporaryFile() as f:
@@ -133,10 +162,7 @@ def frame(run,h,previous):
                 spec=SPECS.get((ec.codes_get_long(g,'discipline'),cat,num,typ,lev))
                 short=ec.codes_get(g,'shortName');name=ec.codes_get(g,'name').lower()
                 # NCEP local parameters and cloud-layer conventions differ from WMO.
-                if 'categorical' in name and typ==1:
-                    for label,code in [('freezing rain',3),('ice pellets',8),('snow',5),('rain',1)]:
-                        if label in name:types[code]=sample(g);break
-                    continue
+                if collect_phase_record(g,types,h):continue
                 if 'composite reflectivity' in name:spec=('reflectivity',1,0,.1)
                 if 'low cloud cover' in name:spec=('lowcloud',1,0,.1)
                 if 'medium cloud cover' in name:spec=('midcloud',1,0,.1)
@@ -166,12 +192,8 @@ def frame(run,h,previous):
     u,v=fields.pop('u10'),fields.pop('v10');fields['wind']=np.hypot(u,v)*3.6;fields['winddir']=(np.degrees(np.arctan2(-u,-v))+360)%360
     if 'u100' in fields and 'v100' in fields:fields['wind100']=np.hypot(fields.pop('u100'),fields.pop('v100'))*3.6
     if 'u300' in fields and 'v300' in fields:fields['jet']=np.hypot(fields['u300'],fields['v300'])
-    if types:
-        p=np.zeros_like(fields['temp2']);valid=np.zeros_like(p,dtype=bool)
-        for code in (1,5,8,3):
-            if code in types:valid|=np.isfinite(types[code]);p[types[code]>.5]=code
-        if 1 in types and 5 in types:p[(types[1]>.5)&(types[5]>.5)&(p==5)]=7
-        fields['ptype']=np.where(valid,p,np.nan)
+    ptype=instantaneous_ptype(types)
+    if ptype is not None:fields['ptype']=ptype
     for low,key in [(850,'lapse'),(700,'lapse7')]:
         if all(k in fields for k in (f't{low}','t500',f'z{low}','z500')):
             thickness=(fields['z500']-fields[f'z{low}'])/100;fields[key]=np.divide(fields[f't{low}']-fields['t500'],thickness,out=np.full_like(thickness,np.nan),where=thickness>0)
@@ -183,7 +205,7 @@ def main():
     if out.exists() and dt.datetime.fromisoformat(json.loads(out.read_text())['run'])>=run:
         print('GFS already published');return
     previous={};frames={str(h):frame(run,h,previous) for h in HOURS}
-    payload=dict(schema=1,model='GFS',source='NOAA/NCEP GFS Open Data, adapted',sourceUrl=ROOT,run=run.isoformat(),generated=dt.datetime.now(dt.timezone.utc).isoformat(),grid=GRID,scales=SCALES,hours=HOURS,frames=frames)
+    payload=dict(schema=1,model='GFS',source='NOAA/NCEP GFS Open Data, adapted',sourceUrl=ROOT,run=run.isoformat(),generated=dt.datetime.now(dt.timezone.utc).isoformat(),grid=GRID,scales=SCALES,hours=HOURS,frames=frames,ptypeBasis=GFS_PHASE_BASIS)
     temp=out.with_suffix('.tmp');temp.write_text(json.dumps(payload,separators=(',',':')))
     if temp.stat().st_size>90_000_000:raise ValueError('GFS snapshot exceeds publication limit')
     os.replace(temp,out)
