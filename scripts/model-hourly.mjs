@@ -5,8 +5,8 @@ const HOUR=3600000, active=new Set(['queued','in_progress','waiting','pending','
 export const DATA_REPO='colinheinz07-spec/Wetter-App';
 const compact=(id,cadence,lag,lead,offset=0)=>({id,path:'main/data/'+id+'.meta.json',cadence,lag,lead,offset,compact:true});
 const native=(id,cadence,lag,lead,offset=0,files=['index.json'])=>files.map(file=>({id,path:'generated-native-'+id+'/'+file,cadence,lag,lead,offset}));
-const point=(id,cadence,lag)=>({id,path:'generated-points-'+id+'/point-index.json',cadence,lag,lead:27});
-const hourly=(id,cadence,lag)=>({...compact(id,cadence,lag,27),path:'main/data/'+id+'-hourly.meta.json'});
+const point=(id,cadence,lag)=>({id,path:'generated-points-'+id+'/point-index.json',cadence,lag,lead:27,hourlyPoint:true});
+const hourly=(id,cadence,lag)=>({...compact(id,cadence,lag,27),path:'main/data/'+id+'-hourly.meta.json',hourlySurface:true});
 export const groups=[
  {workflow:'icon-data.yml',products:[compact('icon-d2',3,2,48),compact('icon-eu',6,3,120)]},
  // EU intermediate initializations every 3h have a validated 48h hourly prefix.
@@ -62,7 +62,7 @@ export function checkManifest(product,d,slot,now){
  const expiredShortNative=shortNative&&now-run>16*HOUR;
  const stride=product.id.endsWith('-de')?3:6,terminal=product.id.endsWith('-de')?144:90;
  const shortLead=shortNative&&d.grid?.step===.1&&run%(12*HOUR)===6*HOUR&&Array.isArray(hours)&&hours.length&&hours.every((h,i)=>h===i*stride)&&lead>=90&&lead<=terminal?lead:null;
- return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target||expiredMainIFS||expiredShortNative||(shortNative&&shortLead===null)?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString(),...(shortNative?{lead:shortLead}:{})};
+ return {state:(!product.analysis&&(!Number.isInteger(lead)||lead<product.lead))||run<target||expiredMainIFS||expiredShortNative||(shortNative&&shortLead===null)?'behind':'current',run:d.run,generated:d.generated,expected:new Date(target).toISOString(),...(shortNative?{lead:shortLead}:{}),...((product.hourlyPoint||product.hourlySurface)&&Number.isInteger(lead)&&lead>=27&&lead<=48&&(!product.hourlyPoint||hours.every((h,i)=>h===i))?{hourlyLead:lead}:{})};
 }
 function nativeLaneSnapshot(runs,jobLists){
  const blocked=new Set();
@@ -248,7 +248,15 @@ export async function coordinate({slot,now,read,history,jobs,dispatch,log=()=>{}
  const result=[],add=(workflow,target,state)=>{const entry={workflow,target,state};result.push(entry);log({kind:'model-control',...entry});};
  const decisions=new Map();
  for(const g of early?[]:groups){
-  if(g.products.every(p=>rows.get(p.path).state==='current')){add(g.workflow,null,'already_current');decisions.set(g.workflow,'already_current');continue;}
+  // A valid partial point run is usable, but is not complete once a
+  // newer publication of the *same* run establishes a longer contiguous
+  // hourly horizon. Do not treat an unverified/missing surface as a blocker.
+  const extension=g.products.some(p=>{
+   if(!p.hourlyPoint)return false;
+   const point=rows.get(p.path),surface=rows.get('main/data/'+p.id+'-hourly.meta.json');
+   return point?.state==='current'&&surface?.state==='current'&&point.run===surface.run&&Number.isInteger(point.hourlyLead)&&Number.isInteger(surface.hourlyLead)&&surface.hourlyLead>point.hourlyLead;
+  });
+  if(!extension&&g.products.every(p=>rows.get(p.path).state==='current')){add(g.workflow,null,'already_current');decisions.set(g.workflow,'already_current');continue;}
   if(g.after&&['running','dispatched','unknown_history','failed'].includes(decisions.get(g.after))){add(g.workflow,null,'awaiting_upstream');continue;}
   try{
    const runs=await history(g.workflow);

@@ -171,3 +171,29 @@ for(const path of ['main/data/icon-eu.meta.json','generated-native-icon-eu/index
  assert.equal(checkManifest(p,{model:'ICON-EU',run:new Date(eu18).toISOString(),generated:'2026-12-26T22:00:00Z',maxHour:120,hours:[0,120]},euSlot,euSlot).state,'current');
 }
 console.log('PASS actual EU 21Z intermediate hourly/point cadence, unchanged six-hour 120h full-run products, insufficient coverage remains behind');
+
+// Real Dec31 06Z point +41; surface published same run +48 at 08:04Z.
+const pointPath='generated-points-icon-d2/point-index.json',surfacePath='main/data/icon-d2-hourly.meta.json';
+const hslot=Date.parse('2026-12-31T09:00:00Z'),run='2026-12-31T06:00:00+00:00';
+const point41={model:'ICON-D2',run,generated:'2026-12-31T07:03:50Z',hours:Array.from({length:42},(_,i)=>i)};
+const surface48={model:'ICON-D2',run,generated:'2026-12-31T08:04:16.714130Z',maxHour:48};
+assert.equal(checkManifest(byPath.get(pointPath),point41,hslot,hslot).hourlyLead,41);
+assert.equal(checkManifest(byPath.get(surfacePath),surface48,hslot,hslot).hourlyLead,48);
+// Retain the original suite's stable clock for an isolated control, then
+// reproduce the exact actual relative coverage with matching UTC timestamps.
+const pointRun=entry(byPath.get(pointPath)).run,pointBuilt=entry(byPath.get(pointPath)).generated;
+const p41={...point41,run:pointRun,generated:pointBuilt},s48={...surface48,run:pointRun,generated:pointBuilt};
+const cases=[
+ [p41,s48,[],true],
+ [{...p41,hours:Array.from({length:49},(_,i)=>i)},s48,[],false],
+ [p41,{...s48,maxHour:41},[],false],
+ [p41,s48,[{id:52920410873,status:'in_progress',event:'workflow_dispatch'}],false],
+ [p41,{...s48,run:new Date(Date.parse(pointRun)+3*3600000).toISOString(),generated:new Date(Date.parse(pointBuilt)+3*3600000).toISOString()},[],false],
+ [p41,{...s48,maxHour:49},[],false]
+];
+for(const [p,s,jobs,want] of cases){
+ dispatched=[];pending=[];missing=new Set();
+ await coordinate({...opts,history:async name=>name==='native-points.yml'?jobs:[],read:async path=>({ok:true,json:async()=>path===pointPath?p:path===surfacePath?s:entry(byPath.get(path))})});
+ assert.equal(dispatched.some(x=>x.workflow==='native-points.yml'),want);
+}
+console.log('PASS same-cycle hourly point extension, no duplicate, active job or invalid horizon dispatch');
