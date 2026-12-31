@@ -236,3 +236,50 @@ rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternat
 assert isinstance(rejected(lambda:rec.cloud_sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**crow,'_base':cb},cspec,cr,ch,cb,Decoder(clabels),original_fetch=lambda *_:blob)),TimeoutError)
 assert rec.cloud_attempts==0
 print('PASS bounded independent total-cloud recovery (2 per compact IFS importer), exact index/range/GRIB identity, unaffected native/AI and no provider-block bypass.')
+
+# 31 Dec 06 UTC short +6: both original and alternate complete index hashes
+# edbe6d1eaf3bd1233d0380a59a62453dd28936ede964c456d7e588773b35b114.
+# Actual 2d 24811339+330663, sd 25142002+104097, exact primary/GCS GRIB bytes.
+# Controlled synthetic failures check the bounded alternate route, not a weather forecast.
+sr=dt.datetime(2026,12,31,6,tzinfo=dt.timezone.utc);sh=6
+sb='https://data.ecmwf.int/forecasts/20261231/06z/ifs/0p25/oper/20261231060000-6h-oper-fc';sg=gcs+sb.split('/forecasts/')[1]
+srows=[];sfields=[('dew','2d',168,'heightAboveGround',2,'K',-273.15,1),('snowWater','sd',141,'surface',0,'m of water equivalent',0,1000)]
+for i,(key,param,pid,lt,lev,unit,shift,factor) in enumerate(sfields):
+ row=dict(domain='g',date='20261231',time='0600',expver='0001',type='fc',stream='oper',step='6',levtype='sfc',param=param,_offset=i*len(blob),_length=len(blob));row['class']='od';srows.append(row)
+for i,(key,param,pid,lt,lev,unit,shift,factor) in enumerate(sfields):
+ sspec=(key,factor,shift);srow=srows[i]
+ labels=dict(shortName=param,paramId=pid,typeOfLevel=lt,level=lev,units=unit,dataDate=20261231,dataTime=600,startStep=6,endStep=6,Ni=1440,Nj=721)
+ def sscenario(rows=None,initial=None,alt_error=None,changes=None,source=None,success=False):
+  calls=[];dec=Decoder({**labels,**(changes or {})});source=source or {**srow,'_base':sb};rows=srows if rows is None else rows
+  def fetch(url,*args):
+   calls.append((url,*args))
+   if alt_error:raise alt_error
+   if url.endswith('.index'):return ('\n'.join(json.dumps(x) for x in rows)+'\n').encode()
+   return blob
+  def ordinary(row,spec,run,hour,*,blob=None):
+   calls.append(('sample',row['_base'],spec[0],blob is not None));return spec[0],blob
+  def original_fetch(url,offset,length):
+   calls.append(('range',url,offset,length))
+   if success:return blob
+   raise initial or http.client.RemoteDisconnected('Remote end closed connection without response')
+  rec=Recovery(fetch)
+  return lambda:rec.short_water_sample(ordinary,source,sspec,sr,sh,sb,dec,original_fetch=original_fetch),calls,dec,rec
+ f,c,d,rec=sscenario();assert f()==(key,blob);assert c==[('range',sb+'.grib2',i*len(blob),len(blob)),(sg+'.index',),(sg+'.grib2',i*len(blob),len(blob)),('sample',sg,key,True)]
+ rejected(f);assert rec.short_water_attempts=={key} and len(c)==5 and d.released==1
+ f,c,d,rec=sscenario(success=True);assert f()==(key,blob) and len(c)==2 and not rec.short_water_attempts
+ for mod in [dict(date='20261230'),dict(time='1200'),dict(step='3'),dict(levtype='pl'),dict(param='tp'),dict(_offset=5),dict(_length=len(blob)+1),dict(domain='r'),dict(expver='0002')]:
+  rows=[{**x,**mod} if j==i else x for j,x in enumerate(srows)]
+  f,c,d,rec=sscenario(rows=rows);rejected(f);assert len(c)==2
+ for rows in [srows+[srow],srows+[{**srow,'param':'tcc','_offset':len(blob)-1}],srows+[{**srow,'param':'tcc','_offset':len(blob)*2+1}]]:
+  f,c,d,rec=sscenario(rows=rows);rejected(f);assert len(c)==2
+ for mod in [dict(shortName='tp'),dict(paramId=166),dict(typeOfLevel='isobaricInhPa'),dict(level=850),dict(units='%'),dict(dataDate=20261230),dict(dataTime=1200),dict(startStep=3),dict(endStep=3),dict(iDirectionIncrementInDegrees=.1),dict(jDirectionIncrementInDegrees=.1),dict(Ni=3600),dict(Nj=1801)]:
+  f,c,d,rec=sscenario(changes=mod);rejected(f);assert len(c)==3 and d.released==1
+ for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+  f,c,d,rec=sscenario(initial=fault);rejected(f);assert len(c)==1 and not rec.short_water_attempts
+ for fault in [error(401),error(403),error(429),error(503,'30')]:
+  f,c,d,rec=sscenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.short_water_attempts=={key} and rec.blocked
+ f,c,d,rec=sscenario(source={**srow,'_base':sb.replace('/0p25/','/0p1/')});assert f()==(key,None) and len(c)==1 and not rec.short_water_attempts
+ rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternate request')))
+ assert isinstance(rejected(lambda:rec.short_water_sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**srow,'_base':sb},sspec,sr,sh,sb,Decoder(labels),original_fetch=lambda *_:blob)),TimeoutError)
+ assert not rec.short_water_attempts
+print('PASS bounded IFS-short dew/snow water recovery, identity, exact range, no 0.1/AI bypass, no alternate on HTTP/decoder failures.')
