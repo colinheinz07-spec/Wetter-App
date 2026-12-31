@@ -264,6 +264,62 @@ def validate_cloud_grib(blob,run,hour,ec):
         ec.codes_release(gid)
 
 
+# Independently recovered actual IFS-short 06Z +6 h dew point and snow
+# water ranges after exhausted transport (2026-12-31). A different provider
+# may only supply the same immutable field, not a different run or grid.
+SHORT_WATER_FIELDS = {
+    'dew': ('2d', 168, 'heightAboveGround', 2, 'K'),
+    'snowWater': ('sd', 141, 'surface', 0, 'm of water equivalent'),
+}
+
+
+def short_water_index_entry(rows, run, hour, key, *, full=False):
+    param, *_ = SHORT_WATER_FIELDS[key]
+    candidates = [r for r in rows if isinstance(r, dict) and r.get('param') == param]
+    if len(candidates) != 1:
+        raise ValueError('Missing or duplicate alternate IFS-short field')
+    r = candidates[0]
+    expected = dict(domain='g', date=run.strftime('%Y%m%d'), time=run.strftime('%H%M'),
+                    expver='0001', type='fc', stream='oper', step=str(hour), levtype='sfc', param=param)
+    expected['class'] = 'od'
+    if any(r.get(k) != v for k,v in expected.items()) or r.get('levelist') not in (None,''):
+        raise ValueError('Wrong alternate IFS-short index identity')
+    start,length = r.get('_offset'),r.get('_length')
+    if type(start) is not int or type(length) is not int or start < 0 or not 0 < length <= MAX_TEMP2_BYTES:
+        raise ValueError('Invalid alternate IFS-short index range')
+    if full:
+        offsets = []
+        for other in rows:
+            if not isinstance(other,dict): raise ValueError('Malformed alternate IFS-short index row')
+            o,n = other.get('_offset'),other.get('_length')
+            if type(o) is not int or type(n) is not int or o < 0 or n <= 0:
+                raise ValueError('Malformed alternate IFS-short index range')
+            offsets.append((o,n))
+        offsets.sort()
+        if offsets[0][0] != 0 or any(o+n != next_o for (o,n),(next_o,_) in zip(offsets,offsets[1:])):
+            raise ValueError('Noncontiguous alternate IFS-short index')
+    return r
+
+
+def validate_short_water_grib(blob, run, hour, ec, key):
+    param, pid, level_type, level, units = SHORT_WATER_FIELDS[key]
+    if len(blob)<20 or blob[:4]!=b'GRIB' or blob[7]!=2 or int.from_bytes(blob[8:16],'big')!=len(blob) or blob[-4:]!=b'7777':
+        raise ValueError('Invalid alternate IFS-short GRIB framing')
+    gid=ec.codes_new_from_message(blob)
+    if gid is None: raise ValueError('Missing alternate IFS-short GRIB')
+    try:
+        labels=dict(shortName=param,typeOfLevel=level_type,units=units,gridType='regular_ll')
+        numbers=dict(paramId=pid,level=level,dataDate=int(run.strftime('%Y%m%d')),
+                     dataTime=int(run.strftime('%H%M')),startStep=hour,endStep=hour,Ni=1440,Nj=721)
+        if any(ec.codes_get(gid,k)!=v for k,v in labels.items()) or any(ec.codes_get_long(gid,k)!=v for k,v in numbers.items()):
+            raise ValueError('Wrong alternate IFS-short GRIB identity')
+        for k in ('iDirectionIncrementInDegrees','jDirectionIncrementInDegrees'):
+            if not math.isclose(ec.codes_get_double(gid,k),.25,rel_tol=0,abs_tol=1e-6):
+                raise ValueError('Wrong alternate IFS-short grid resolution')
+    finally:
+        ec.codes_release(gid)
+
+
 class TemperatureRangeRecovery:
     def __init__(self, fetch=get_mirror_once):
         self.fetch=fetch
@@ -272,6 +328,7 @@ class TemperatureRangeRecovery:
         self.wind_attempts=0 # at most one exact u10 recovery per importer
         self.cloud_attempts=0 # at most two actual total-cloud range recoveries per compact IFS importer
         self.blocked=False
+        self.short_water_attempts=set() # one recovery per proven field, per process
 
     def sample(self, ordinary, row, spec, run, hour, primary_base, ec, *, original_fetch=get):
         if spec==('u10',1,0) and '/ifs/0p25/oper/' in row.get('_base',primary_base):
@@ -313,6 +370,46 @@ class TemperatureRangeRecovery:
                         self.blocked=True
                     raise
                 print(f'IFS temperature range recovered at +{hour} via {alternate}.grib2',flush=True)
+                return result
+        return ordinary(row,spec,run,hour,blob=blob)
+
+
+    def short_water_sample(self,ordinary,row,spec,run,hour,primary_base,ec,*,original_fetch=get):
+        key=spec[0]
+        if run.hour not in (6,18) or key not in SHORT_WATER_FIELDS:
+            return ordinary(row,spec,run,hour)
+        suffix=f"{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{hour}h-oper-fc"
+        bases=tuple(origin+suffix for origin in IFS_ORIGINS)
+        original=row.get('_base',primary_base)
+        if primary_base!=bases[0] or original not in bases:
+            return ordinary(row,spec,run,hour)
+        try:
+            blob=original_fetch(original+'.grib2',int(row['_offset']),int(row['_length']))
+        except Exception as error:
+            if not transient_range_failure(error):
+                if isinstance(error,urllib.error.HTTPError) and (error.code in (401,403,429) or (error.headers and error.headers.get('Retry-After'))):
+                    with self.lock: self.blocked=True
+                raise
+            original_row=short_water_index_entry([row],run,hour,key)
+            alternate=bases[1] if original in (bases[0],bases[2]) else bases[2]
+            with self.lock:
+                if key in self.short_water_attempts or self.blocked: raise
+                self.short_water_attempts.add(key)
+                try:
+                    body=self.fetch(alternate+'.index')
+                    rows=[json.loads(line) for line in body.splitlines() if line.strip()]
+                    selected=short_water_index_entry(rows,run,hour,key,full=True)
+                    if any(selected[k]!=original_row[k] for k in ('_offset','_length')):
+                        raise ValueError('Alternate IFS-short range identity differs')
+                    selected={**selected,'_base':alternate}
+                    blob=self.fetch(alternate+'.grib2',selected['_offset'],selected['_length'])
+                    validate_short_water_grib(blob,run,hour,ec,key)
+                    result=ordinary(selected,spec,run,hour,blob=blob)
+                except urllib.error.HTTPError as failure:
+                    if failure.code in (401,403,429) or (failure.headers and failure.headers.get('Retry-After')):
+                        self.blocked=True
+                    raise
+                print(f'IFS-short {key} range recovered at +{hour} via {alternate}.grib2',flush=True)
                 return result
         return ordinary(row,spec,run,hour,blob=blob)
 
@@ -415,6 +512,9 @@ def load_ingester():
     recovery=TemperatureRangeRecovery()
     def sample(row,spec,run,hour):
         if namespace['PRODUCT']=='ifs':
+            if (spec in (('dew',1,-273.15),('snowWater',1000,0)) and run.hour in (6,18)
+                    and namespace['NATIVE_STEP'] in (None,.25)):
+                return recovery.short_water_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
             if spec==('cloud',100,0) and namespace['NATIVE_STEP'] is None:
                 return recovery.cloud_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
             return recovery.sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
