@@ -187,7 +187,7 @@ class Maps:
             packet=dict(schema=2,run=self.meta['run'],generated=self.meta['generated'],hour=h,field=field,values=packed)
             path=self.root/f'{h}-{field}.json.gz'
             written=False
-            if self.d2_snow_ledger and field in ('snowConTotal','snowGspTotal','temp2','ww','rainTotal'):
+            if self.d2_snow_ledger and field in ('snowConTotal','snowGspTotal','temp2','ww','rainTotal','tground'):
                 try:
                     self.d2_snow_ledger.write(path,packet);written=True
                 except Exception as error:self.disable_d2_snow_ledger(error)
