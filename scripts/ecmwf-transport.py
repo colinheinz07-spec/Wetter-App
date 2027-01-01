@@ -92,6 +92,7 @@ def combined_ifs_index(fetch, base, *, now=lambda:datetime.now(timezone.utc)):
 MAX_TEMP2_ALTERNATES=4
 MAX_INDEX_BYTES=128000
 MAX_TEMP2_BYTES=2*1024*1024
+MAX_NATIVE_V10_BYTES=8*1024*1024
 IFS_ORIGINS=('https://data.ecmwf.int/forecasts/',
              'https://storage.googleapis.com/ecmwf-open-data/',
              'https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com/')
@@ -115,10 +116,11 @@ def transient_range_failure(error):
 
 
 def get_mirror_once(url, offset=None, length=None, *,
-                    open_url=urllib.request.build_opener(NoMirrorRedirect()).open, expected_total=None):
+                    open_url=urllib.request.build_opener(NoMirrorRedirect()).open, expected_total=None,
+                    max_bytes=MAX_TEMP2_BYTES):
     # One physical request; no redirects, retries or unbounded reads.
-    if (offset is None)!=(length is None) or offset is not None and (
-        type(offset) is not int or type(length) is not int or offset<0 or not 0<length<=MAX_TEMP2_BYTES
+    if type(max_bytes) is not int or not 0<max_bytes<=MAX_NATIVE_V10_BYTES or (offset is None)!=(length is None) or offset is not None and (
+        type(offset) is not int or type(length) is not int or offset<0 or not 0<length<=max_bytes
     ):
         raise ValueError('Invalid alternate temperature range')
     headers={'User-Agent':'WetterApp/1.0','Accept-Encoding':'identity'}
@@ -186,7 +188,7 @@ CORE_RANGE_FIELDS={
 }
 
 
-def wind_index_entry(rows,run,hour,*,full=False,param='10u'):
+def wind_index_entry(rows,run,hour,*,full=False,param='10u',max_bytes=MAX_TEMP2_BYTES):
     if param not in {field[0] for field in CORE_RANGE_FIELDS.values()}:
         raise ValueError('Unsupported IFS core field')
     candidates=[r for r in rows if isinstance(r,dict) and r.get('param')==param]
@@ -198,7 +200,7 @@ def wind_index_entry(rows,run,hour,*,full=False,param='10u'):
     if any(r.get(k)!=v for k,v in expected.items()) or r.get('levelist') not in (None,''):
         raise ValueError('Wrong alternate core field index identity')
     start,length=r.get('_offset'),r.get('_length')
-    if type(start) is not int or type(length) is not int or start<0 or not 0<length<=MAX_TEMP2_BYTES:
+    if type(start) is not int or type(length) is not int or start<0 or not 0<length<=max_bytes:
         raise ValueError('Invalid alternate core field index range')
     if full:
         offsets=[]
@@ -213,7 +215,7 @@ def wind_index_entry(rows,run,hour,*,full=False,param='10u'):
     return r
 
 
-def validate_wind_grib(blob,run,hour,ec,*,spec=('u10',1,0)):
+def validate_wind_grib(blob,run,hour,ec,*,spec=('u10',1,0),step=.25):
     if len(blob)<20 or blob[:4]!=b'GRIB' or blob[7]!=2 or int.from_bytes(blob[8:16],'big')!=len(blob) or blob[-4:]!=b'7777':
         raise ValueError('Invalid alternate core field GRIB framing')
     gid=ec.codes_new_from_message(blob)
@@ -223,11 +225,12 @@ def validate_wind_grib(blob,run,hour,ec,*,spec=('u10',1,0)):
         labels={'shortName':param,'typeOfLevel':level_type,'units':units,'gridType':'regular_ll'}
         numbers={'paramId':pid,'level':level,'dataDate':int(run.strftime('%Y%m%d')),
                  'dataTime':int(run.strftime('%H%M')),'startStep':hour,'endStep':hour}
-        if spec!=('u10',1,0):numbers.update(Ni=1440,Nj=721)
+        if step==.1:numbers.update(Ni=3600,Nj=1801)
+        elif spec!=('u10',1,0):numbers.update(Ni=1440,Nj=721)
         if any(ec.codes_get(gid,k)!=v for k,v in labels.items()) or any(ec.codes_get_long(gid,k)!=v for k,v in numbers.items()):
             raise ValueError('Wrong alternate core field GRIB identity')
         for k in ('iDirectionIncrementInDegrees','jDirectionIncrementInDegrees'):
-            if not math.isclose(ec.codes_get_double(gid,k),.25,rel_tol=0,abs_tol=1e-6):
+            if not math.isclose(ec.codes_get_double(gid,k),step,rel_tol=0,abs_tol=1e-6):
                 raise ValueError('Wrong alternate core field grid resolution')
     finally:
         ec.codes_release(gid)
@@ -342,6 +345,7 @@ class TemperatureRangeRecovery:
         self.cloud_attempts=0 # at most two actual total-cloud range recoveries per compact IFS importer
         self.blocked=False
         self.short_water_attempts=set() # one recovery per proven field, per process
+        self.native_v10_attempted=False # at most one independently indexed .1-degree v10 recovery per importer
 
     def sample(self, ordinary, row, spec, run, hour, primary_base, ec, *, original_fetch=get):
         if spec in CORE_RANGE_FIELDS and '/ifs/0p25/oper/' in row.get('_base',primary_base):
@@ -426,6 +430,49 @@ class TemperatureRangeRecovery:
                 return result
         return ordinary(row,spec,run,hour,blob=blob)
 
+
+    def native_v10_sample(self,ordinary,row,spec,run,hour,primary_base,ec,*,original_fetch=get):
+        # The actual 2027-01-01 00Z +12h failure exhausted the existing
+        # transport on v10, while both official .1-degree SFC indexes and
+        # their exact ranges were byte-identical. Do not mix resolutions,
+        # pressure files, runs, lead times or arbitrary network destinations.
+        suffix=f"{run:%Y%m%d}/{run:%H}z/ifs/0p1/oper/{run:%Y%m%d%H}0000-{hour}h-oper-fc-sfc"
+        bases=tuple(origin+suffix for origin in IFS_ORIGINS)
+        original=row.get('_base')
+        if (spec!=('v10',1,0) or run.hour not in (0,12) or
+                primary_base!=bases[0].removesuffix('-sfc').replace('/0p1/','/0p25/') or original not in bases):
+            return ordinary(row,spec,run,hour)
+        try:
+            blob=original_fetch(original+'.grib2',int(row['_offset']),int(row['_length']))
+        except Exception as error:
+            if not transient_range_failure(error):
+                if isinstance(error,urllib.error.HTTPError) and (error.code in (401,403,429) or (error.headers and error.headers.get('Retry-After'))):
+                    with self.lock:self.blocked=True
+                raise
+            original_row=wind_index_entry([row],run,hour,param='10v',max_bytes=MAX_NATIVE_V10_BYTES)
+            alternate=bases[1] if original in (bases[0],bases[2]) else bases[2]
+            with self.lock:
+                if self.blocked or self.native_v10_attempted:raise
+                self.native_v10_attempted=True
+                try:
+                    body=self.fetch(alternate+'.index')
+                    rows=[json.loads(line) for line in body.splitlines() if line.strip()]
+                    selected=wind_index_entry(rows,run,hour,full=True,param='10v',max_bytes=MAX_NATIVE_V10_BYTES)
+                    if any(selected[k]!=original_row[k] for k in ('_offset','_length')):
+                        raise ValueError('Alternate native v10 range identity differs')
+                    total=max(r['_offset']+r['_length'] for r in rows)
+                    selected={**selected,'_base':alternate}
+                    blob=self.fetch(alternate+'.grib2',selected['_offset'],selected['_length'],
+                                    expected_total=total,max_bytes=MAX_NATIVE_V10_BYTES)
+                    validate_wind_grib(blob,run,hour,ec,spec=spec,step=.1)
+                    result=ordinary(selected,spec,run,hour,blob=blob)
+                except urllib.error.HTTPError as failure:
+                    if failure.code in (401,403,429) or (failure.headers and failure.headers.get('Retry-After')):
+                        self.blocked=True
+                    raise
+                print(f'IFS native v10 range recovered at +{hour} via {alternate}.grib2',flush=True)
+                return result
+        return ordinary(row,spec,run,hour,blob=blob)
 
     def wind_sample(self,ordinary,row,spec,run,hour,primary_base,ec,*,original_fetch=get):
         # Only proven 0.25-degree IFS fields; native 0.1 and AI unchanged.
@@ -530,6 +577,8 @@ def load_ingester():
     recovery=TemperatureRangeRecovery()
     def sample(row,spec,run,hour):
         if namespace['PRODUCT']=='ifs':
+            if spec==('v10',1,0) and namespace['NATIVE_STEP']==.1 and run.hour in (0,12):
+                return recovery.native_v10_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
             if (spec in (('dew',1,-273.15),('snowWater',1000,0)) and run.hour in (6,18)
                     and namespace['NATIVE_STEP'] in (None,.25)):
                 return recovery.short_water_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])

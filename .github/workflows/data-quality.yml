@@ -29,3 +29,4 @@ jobs:
       - run: python scripts/test-compact-publication.py
       - run: python scripts/test-native-map-freshness.py
       - run: python scripts/test-archive-point-qa.py
+      - run: python scripts/test-ifs-official-mirrors.py

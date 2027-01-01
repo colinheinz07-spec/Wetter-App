@@ -1,0 +1,58 @@
+[
+  {
+    "url": "https://data.ecmwf.int/forecasts/20270101/00z/ifs/0p1/oper/20270101000000-12h-oper-fc-sfc.grib2",
+    "http": 206,
+    "headers": {
+      "Content-Range": "bytes 77824287-81396878/97207672",
+      "Content-Length": "3572592",
+      "Last-Modified": "Fri, 01 Jan 2027 09:34:00 GMT"
+    },
+    "byteCount": 3572592,
+    "expectedLength": 3572592,
+    "sha256": "7f6a16f5c9baf23adaf09ce6fc01590ee53f051ac1e887d7fff0eef94423b664",
+    "keys": {
+      "shortName": "10v",
+      "paramId": 166,
+      "dataDate": 20270101,
+      "dataTime": 0,
+      "validityDate": 20270101,
+      "validityTime": 1200,
+      "stepType": "instant",
+      "startStep": 12,
+      "endStep": 12,
+      "numberOfDataPoints": 6483600,
+      "units": "m s**-1",
+      "gridType": "regular_ll"
+    },
+    "finite": 6483600,
+    "indexSHA": "c12600c85ee7bea3a9e2098a2d0b05d9e399bcc03d1e4feb4d1926bd2564b07a"
+  },
+  {
+    "url": "https://storage.googleapis.com/ecmwf-open-data/20270101/00z/ifs/0p1/oper/20270101000000-12h-oper-fc-sfc.grib2",
+    "http": 206,
+    "headers": {
+      "Content-Range": "bytes 77824287-81396878/97207672",
+      "Content-Length": "3572592",
+      "Last-Modified": "Fri, 01 Jan 2027 09:34:28 GMT"
+    },
+    "byteCount": 3572592,
+    "expectedLength": 3572592,
+    "sha256": "7f6a16f5c9baf23adaf09ce6fc01590ee53f051ac1e887d7fff0eef94423b664",
+    "keys": {
+      "shortName": "10v",
+      "paramId": 166,
+      "dataDate": 20270101,
+      "dataTime": 0,
+      "validityDate": 20270101,
+      "validityTime": 1200,
+      "stepType": "instant",
+      "startStep": 12,
+      "endStep": 12,
+      "numberOfDataPoints": 6483600,
+      "units": "m s**-1",
+      "gridType": "regular_ll"
+    },
+    "finite": 6483600,
+    "indexSHA": "c12600c85ee7bea3a9e2098a2d0b05d9e399bcc03d1e4feb4d1926bd2564b07a"
+  }
+]
