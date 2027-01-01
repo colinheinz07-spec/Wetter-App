@@ -554,6 +554,12 @@ def main():
             frame=api['frame'](run,h,previous) if gfs else api['frame'](run,h)[1]
             writer.add(grid,h,frame,api['SCALES'])
         if gfs:writer.set_gfs_phase_support(api['phase_support_meta'],api['GFS_PHASE_WINDOWS'])
+        # Bind the optional interval-support metadata to this same map snapshot.
+        # It changes neither gust values nor the existing warning calculation.
+        if args.germany and model=='ifs' and not args.ifs_fallback and not args.max_steps:
+            evidence=ns.get('GUST_INTERVAL_PROOF',{})
+            verified={str(h):evidence[h] for h in hours if h in evidence and 'gust' in writer.meta['frames'].get(str(h),[])}
+            if verified:writer.meta['gustIntervalProof']={'schema':1,'product':'ifs-native-10m-maximum-v1','run':writer.meta['run'],'generated':writer.meta['generated'],'intervals':verified}
     writer.finish()
 if __name__=='__main__':
     try:main()

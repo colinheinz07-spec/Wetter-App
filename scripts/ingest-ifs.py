@@ -23,6 +23,8 @@ PRODUCTS = {'ifs': ('ifs', 'oper', 'fc', 'IFS'),
             'aifs-ens-control': ('aifs-ens', 'enfo', 'cf', 'AIFS-ENS Control')}
 PRODUCT = 'ifs'
 NATIVE_STEP = None
+# Optional raw GRIB provenance: only the verified 10 m interval maximum.
+GUST_INTERVAL_PROOF = {}
 GRID = dict(west=-25., south=34., step=.5, nx=135, ny=75, scale=.1, missing=-32768)
 X = GRID['west'] + np.arange(GRID['nx'])*GRID['step']
 Y = GRID['south'] + np.arange(GRID['ny'])*GRID['step']
@@ -106,6 +108,25 @@ def choose_run(short=False,hours=HOURS):
     raise RuntimeError(f'No complete recent {PRODUCT} cycle')
 
 
+def gust_interval_proof(gid, run, hour):
+    # Never infer maximum support from a field name or nominal lead alone.
+    try:
+        start=ec.codes_get_long(gid,'startStep')
+        if (PRODUCT!='ifs' or NATIVE_STEP not in (.1,.25) or hour<=0 or
+            ec.codes_get_long(gid,'paramId')!=49 or ec.codes_get(gid,'stepType')!='max' or
+            ec.codes_get_long(gid,'typeOfStatisticalProcessing')!=2 or
+            ec.codes_get_long(gid,'indicatorOfUnitForTimeRange')!=1 or
+            ec.codes_get_long(gid,'lengthOfTimeRange')!=hour-start or not 0<=start<hour or
+            hour-start>6 or ec.codes_get(gid,'typeOfLevel')!='heightAboveGround' or
+            ec.codes_get_long(gid,'level')!=10 or ec.codes_get(gid,'units')!='m s**-1' or
+            ec.codes_get_long(gid,'endStep')!=hour or
+            ec.codes_get_long(gid,'dataDate')!=int(run.strftime('%Y%m%d')) or
+            ec.codes_get_long(gid,'dataTime')!=run.hour*100):return None
+        return [start,hour]
+    except Exception:
+        return None
+
+
 def sample(row, spec, run, hour, *, blob=None):
     key, factor, shift = spec
     if blob is None:
@@ -149,6 +170,10 @@ def sample(row, spec, run, hour, *, blob=None):
             if units in ('kg m**-2','kg m-2','mm'):factor=1
             elif units in ('m','m of water equivalent'):factor=1000
             else:raise ValueError(f'Unexpected water units: {units}')
+        if key=='gust' and PRODUCT=='ifs' and NATIVE_STEP in (.1,.25):
+            proof=gust_interval_proof(gid,run,hour)
+            if proof is not None:GUST_INTERVAL_PROOF[hour]=proof
+            else:GUST_INTERVAL_PROOF.pop(hour,None)
         return key,out*factor+shift
     finally:
         ec.codes_release(gid)
