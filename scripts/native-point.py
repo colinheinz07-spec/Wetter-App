@@ -85,8 +85,11 @@ class PointTiles:
         qhours = self.meta['hours'][:13]
         if self.quick:
             quick_dir.mkdir(exist_ok=True)
-            qframes = {str(h): sorted(QUICK & set(self.meta['frames'][str(h)])) for h in qhours}
-            qmeta = {**self.meta, 'hours': qhours, 'frames': qframes, 'scales': {k:v for k,v in self.meta['scales'].items() if k in QUICK}, 'quick': True}
+            # Retain the same D2 solid-water sums in the early location packet.
+            # Other models and their existing quick payloads are unchanged.
+            quick_fields = QUICK | ({'snowGspTotal','snowConTotal'} if self.meta['model']=='ICON-D2' else set())
+            qframes = {str(h): sorted(quick_fields & set(self.meta['frames'][str(h)])) for h in qhours}
+            qmeta = {**self.meta, 'hours': qhours, 'frames': qframes, 'scales': {k:v for k,v in self.meta['scales'].items() if k in quick_fields}, 'quick': True}
             # Quick packets deliberately omit optional detailed GFS evidence.
             qmeta.pop('gfsPhaseSupport',None)
         for key in sorted(self.keys):

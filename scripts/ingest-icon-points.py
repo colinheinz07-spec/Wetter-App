@@ -25,6 +25,15 @@ EXTRA={k:v for k,v in API['EXTRA'].items() if k in {
 EXTRA['vis']=('visibility',.001,0,.01)  # 10 m precision for dense-fog thresholds
 HOURLY={'vmax_10m','h_snow','vis','relhum_2m','clcl','t_g','t_5cm','ww','tmin_2m','tmax_2m'}
 
+def optional_field_due(model, variable, hour):
+    # The D2 source provides both cumulative solid-water components at every
+    # native hourly lead. A three-hour sampling cadence made an otherwise
+    # complete hourly precipitation interval impossible to partition.
+    if not hour and variable in ('tmin_2m','tmax_2m'):
+        return False
+    return variable in HOURLY or (model == 'icon-d2' and variable in ('snow_gsp','snow_con')) or hour % 3 == 0
+
+
 def build(model,stamp,offers,hours,output):
     run=dt.datetime.strptime(stamp,'%Y%m%d%H').replace(tzinfo=dt.timezone.utc).isoformat()
     gen=dt.datetime.now(dt.timezone.utc).isoformat()
@@ -48,8 +57,7 @@ def build(model,stamp,offers,hours,output):
             arrays=dict(temp2=t,dew=values['td_2m']-273.15,wind=np.hypot(u,v)*3.6,
                         winddir=(np.degrees(np.arctan2(-u,-v))+360)%360,slp=values['pmsl']/100,cloud=values['clct'],rainTotal=rain)
             def optional(var):
-                if var not in HOURLY and h%3:return None
-                if not h and var in ('tmin_2m','tmax_2m'):return None
+                if not optional_field_due(model,var,h):return None
                 url=extra[var].get((stamp,h))
                 if not url:return None
                 key,factor,offset,_=EXTRA[var]

@@ -62,3 +62,34 @@ with tempfile.TemporaryDirectory() as root:
     assert not PointTiles['PHASE_PROFILE']&set(m['frames']['42'])
     assert {'ww','snowGspTotal','snowConTotal'}<=set(m['frames']['42'])
 print('ICON-WW/SWE route and near-cap publication payload unchanged: OK')
+
+# D2 12 UTC on 2027-01-01 has original hourly cumulative SNOW_GSP and
+# SNOW_CON at all 49 leads. Ensure +1/+2 are retained, including in the quick
+# location product, and preserve missing optional fields rather than zeroing.
+due=runpy.run_path(str(Path(__file__).with_name('ingest-icon-points.py')))['optional_field_due']
+for var in ('snow_gsp','snow_con'):
+    assert all(due('icon-d2',var,h) for h in range(49))
+    assert [h for h in range(49) if due('icon-eu',var,h)]==list(range(0,49,3))
+assert not due('icon-d2','tmin_2m',0) and due('icon-d2','tmin_2m',1)
+for model in ('ICON-D2','ICON-EU'):
+    with tempfile.TemporaryDirectory() as root:
+        grid=dict(west=7.,south=50.,step=.02,nx=2,ny=2,scale=.1,missing=-32768)
+        writer=PointTiles['PointTiles'](root,model,'2027-01-01T12:00:00+00:00','generated',[0,1,2,3],quick=True)
+        for h in range(4):
+            packed={k:base64.b64encode(np.full(4,h,dtype='<i2').tobytes()).decode() for k in PointTiles['CORE']}
+            # The real D2 point's original packed solid values: +1 ~0.006,
+            # +2 1.636, +3 4.7402 mm, convective trace at +3.
+            for k,raw in [('snowGspTotal',[0,0,16,47]),('snowConTotal',[0,0,0,0])]:
+                if h==2 and k=='snowConTotal':continue # missing is not zero
+                packed[k]=base64.b64encode(np.array([raw[h],-32768,raw[h],raw[h]],dtype='<i2').tobytes()).decode()
+            writer.add(grid,h,packed,{'snowGspTotal':.1,'snowConTotal':.1})
+        writer.finish()
+        for d in (Path(root),Path(root,'quick')):
+            m=json.loads((d/'point-index.json').read_text())
+            with gzip.open(d/'point-0-0.json.gz','rt') as stream: packet=json.load(stream)
+            has_swe=d==Path(root) or model=='ICON-D2'
+            assert ('snowGspTotal' in m['frames']['2'])==has_swe
+            assert 'snowConTotal' not in m['frames']['2']
+            if has_swe:
+                assert np.frombuffer(base64.b64decode(packet['frames']['2']['snowGspTotal']),dtype='<i2').tolist()==[16,-32768,16,16]
+print('Original D2 hourly SWE cadence and exact quick/full missing-value semantics: OK')
