@@ -330,3 +330,52 @@ for spec,param,pid,lt,lev,unit,lead in [
  def open_wrong_total(req,timeout):return Response(206,f'bytes 0-{len(blob)-1}/{len(blob)+11}',blob)
  rejected(lambda:get_once(calt+'.grib2',0,len(blob),open_url=open_wrong_total,expected_total=len(blob)+10))
 print('PASS bounded v10/MSL recovery, exact core identity, total index size, separate budgets, unchanged native and explicit provider refusal.')
+
+# Actual 2027-01-01 00 UTC +12h native IFS v10: index SHA c12600c8...,
+# offset 77824287, length 3572592, total 97207672, both ranges byte-identical
+# SHA 7f6a16f5...; this offline test injects the recorded transport failure.
+nr=dt.datetime(2027,1,1,0,tzinfo=dt.timezone.utc);nh=12
+nb='https://data.ecmwf.int/forecasts/20270101/00z/ifs/0p25/oper/20270101000000-12h-oper-fc'
+native_base=nb.replace('/0p25/','/0p1/')+'-sfc';nalt=gcs+native_base.split('/forecasts/')[1];naws=aws+native_base.split('/forecasts/')[1]
+nrow=dict(domain='g',date='20270101',time='0000',expver='0001',type='fc',stream='oper',step='12',levtype='sfc',param='10v',_offset=0,_length=len(blob));nrow['class']='od'
+ntail={**nrow,'param':'2t','_offset':len(blob),'_length':10}
+labels=dict(shortName='10v',paramId=166,typeOfLevel='heightAboveGround',level=10,units='m s**-1',dataDate=20270101,dataTime=0,startStep=12,endStep=12,Ni=3600,Nj=1801,iDirectionIncrementInDegrees=.1,jDirectionIncrementInDegrees=.1)
+nspec=('v10',1,0)
+def native_scenario(rows=None,initial=None,alt_error=None,changes=None,success=False,source=None,ordinary_error=None):
+ calls=[];dec=Decoder({**labels,**(changes or {})});source=source or {**nrow,'_base':native_base};rows=[nrow,ntail] if rows is None else rows
+ def fetch(url,*args,**kwargs):
+  calls.append((url,*args,kwargs))
+  if alt_error:raise alt_error
+  if url.endswith('.index'):return ('\n'.join(json.dumps(x) for x in rows)+'\n').encode()
+  return blob
+ def ordinary(row,spec,run,hour,*,blob=None):
+  calls.append(('sample',row['_base'],spec[0],blob is not None))
+  if ordinary_error:raise ordinary_error
+  return blob
+ def original_fetch(url,offset,length):
+  calls.append(('range',url,offset,length))
+  if success:return blob
+  raise initial or http.client.RemoteDisconnected('Remote end closed connection without response')
+ rec=Recovery(fetch)
+ return lambda:rec.native_v10_sample(ordinary,source,nspec,nr,nh,nb,dec,original_fetch=original_fetch),calls,dec,rec
+f,c,d,rec=native_scenario();assert f()==blob and c[2]==(nalt+'.grib2',0,len(blob),{'expected_total':len(blob)+10,'max_bytes':8*1024*1024})
+assert d.released==1 and rec.native_v10_attempted;rejected(f);assert len(c)==5
+f,c,d,rec=native_scenario(success=True);assert f()==blob and len(c)==2 and not rec.native_v10_attempted
+f,c,d,rec=native_scenario(source={**nrow,'_base':nalt});assert f()==blob and c[1][0]==naws+'.index'
+for mod in [dict(param='10u'),dict(step='3'),dict(time='1200'),dict(levtype='pl'),dict(domain='r'),dict(_offset=1),dict(_length=len(blob)+1),dict(_length=9*1024*1024),dict(date='20261231'),dict(expver='0002')]:
+ f,c,d,rec=native_scenario(rows=[{**nrow,**mod},ntail]);rejected(f);assert len(c)==2
+for rows in [[nrow,nrow], [nrow,{**ntail,'_offset':len(blob)+1}], [nrow,{**ntail,'_offset':1}]]:
+ f,c,d,rec=native_scenario(rows=rows);rejected(f);assert len(c)==2
+for mod in [dict(paramId=165),dict(level=2),dict(units='K'),dict(startStep=3),dict(endStep=6),dict(Ni=1440),dict(Nj=721),dict(jDirectionIncrementInDegrees=.25),dict(shortName='10u'),dict(dataDate=20261231)]:
+ f,c,d,rec=native_scenario(changes=mod);rejected(f);assert len(c)==3 and d.released==1
+for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+ f,c,d,rec=native_scenario(initial=fault);rejected(f);assert len(c)==1 and not rec.native_v10_attempted
+for fault in [error(401),error(403),error(429),error(503,'30')]:
+ f,c,d,rec=native_scenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.blocked
+for source in ['https://example.invalid/evil',nb,native_base.replace('-sfc','-pl'),native_base.replace('12h','6h')]:
+ f,c,d,rec=native_scenario(source={**nrow,'_base':source});assert f() is None and len(c)==1 and not rec.native_v10_attempted
+f,c,d,rec=native_scenario(success=True,ordinary_error=TimeoutError('decoder timeout'));rejected(f);assert len(c)==2 and not rec.native_v10_attempted
+# max bytes is only relaxed on this bounded, independently validated field.
+assert transport['wind_index_entry']([{**nrow,'_length':3572592}],nr,nh,param='10v',max_bytes=transport['MAX_NATIVE_V10_BYTES'])['_length']==3572592
+rejected(lambda:transport['wind_index_entry']([{**nrow,'_length':3572592}],nr,nh,param='10v'))
+print('PASS bounded native .1 v10 recovery, one exact SFC range, correct provider and model identity, no explicit refusal bypass, unchanged other recovery')

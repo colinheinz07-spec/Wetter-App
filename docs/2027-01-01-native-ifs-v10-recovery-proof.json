@@ -1,0 +1,88 @@
+{
+  "cycle": "2027-01-01T00:00:00+00:00",
+  "hour": 12,
+  "originalIndexSHA": "c12600c85ee7bea3a9e2098a2d0b05d9e399bcc03d1e4feb4d1926bd2564b07a",
+  "sourceFieldSHA": {
+    "msl": "77872fd6650b03798b23283721606c82426fd1554f3a29039542329bb980a56f",
+    "tp": "099c60febe5ce72996db17e13e260162331b6ec3c90e9b1710675c0c17bc9126",
+    "tcc": "4ae2503ef3da4a43a08ae2b2d33674523568248278c8ebc64a209da7e900a499",
+    "10u": "15b69a7a0c16b614ffb969dc269c7893bdd936dc0aa3cfc725a57de44f4cb162",
+    "10v": "7f6a16f5c9baf23adaf09ce6fc01590ee53f051ac1e887d7fff0eef94423b664",
+    "2t": "c0de56f357c1b0028ed299fab45c9369d800a5bae6cb2efe93e12c0d51741258",
+    "2d": "489fdeab4d64bdec0636dbb21412a7407aa313a4c052a51ca15a932181a9c668"
+  },
+  "v10MirrorExact": true,
+  "proof": [
+    {
+      "region": "Europe",
+      "nativeCells": 248941,
+      "fields": [
+        "cloud",
+        "dew",
+        "rainTotal",
+        "rh2",
+        "slp",
+        "temp2",
+        "wind",
+        "winddir"
+      ],
+      "packedExact": 1991528,
+      "actualAlternateCalls": [
+        [
+          "https://storage.googleapis.com/ecmwf-open-data/20270101/00z/ifs/0p1/oper/20270101000000-12h-oper-fc-sfc.index",
+          [],
+          {}
+        ],
+        [
+          "https://storage.googleapis.com/ecmwf-open-data/20270101/00z/ifs/0p1/oper/20270101000000-12h-oper-fc-sfc.grib2",
+          [
+            77824287,
+            3572592
+          ],
+          {
+            "expected_total": 97207672,
+            "max_bytes": 8388608
+          }
+        ]
+      ],
+      "windSha": "07612c3de575e0ed7d04530f131603049eb206662cf09c51f8b6ce4d5682ec36",
+      "winddirSha": "bd36412ebfff62ed8d9d2b0e681ad013ec0c0ae6b36fb2ee3006f41c4cee1469"
+    },
+    {
+      "region": "Germany",
+      "nativeCells": 12707,
+      "fields": [
+        "cloud",
+        "dew",
+        "rainTotal",
+        "rh2",
+        "slp",
+        "temp2",
+        "wind",
+        "winddir"
+      ],
+      "packedExact": 101656,
+      "actualAlternateCalls": [
+        [
+          "https://storage.googleapis.com/ecmwf-open-data/20270101/00z/ifs/0p1/oper/20270101000000-12h-oper-fc-sfc.index",
+          [],
+          {}
+        ],
+        [
+          "https://storage.googleapis.com/ecmwf-open-data/20270101/00z/ifs/0p1/oper/20270101000000-12h-oper-fc-sfc.grib2",
+          [
+            77824287,
+            3572592
+          ],
+          {
+            "expected_total": 97207672,
+            "max_bytes": 8388608
+          }
+        ]
+      ],
+      "windSha": "0dcea9e00c7066cb9a0db10dd4b9b3e1ea8193b860955f99273c1b6ec9ada015",
+      "winddirSha": "3fb9d66c88a9b3a4b06dd489bc3c425d078b2d4fbd45ec8ee86c74576b4ca33c"
+    }
+  ],
+  "failureInjected": "RemoteDisconnected at the same actual v10 field after existing bounded transport, not real outage replay"
+}
