@@ -21,7 +21,7 @@ SURFACE = CORE | {'winddir', 'gust', 'rh2', 'visibility', 'ww', 'ptype','orog','
     'srh03', 'lcl', 'lfc', 'el', 'dcape', 'thetae', 'lapse', 'lapse7',
     't850', 't700', 't500', 'rh850', 'rh700', 'rh500', 'z850', 'z700', 'z500',
     'u850', 'v850', 'u700', 'v700', 'u500', 'v500', 'snownew', 'wind100',
-    'sunhours', 'uv', 'pop', 'li', 'stp', 'scp', 'ship', 'hail', 'downburst'} | {
+    'sunhours', 'uv', 'pop', 'li', 'stp', 'scp', 'ship', 'hail', 'downburst','gfsInstantPtype','gfsIntervalFlags','gfsFrozenPercent','gfsPrecipRate'} | {
     f'{field}{level}' for field in ('t','rh','z','u','v')
     for level in (1000,975,950,925,900,850,800,700,600,500,400,300,250,200,150,100)}
 
@@ -87,6 +87,8 @@ class PointTiles:
             quick_dir.mkdir(exist_ok=True)
             qframes = {str(h): sorted(QUICK & set(self.meta['frames'][str(h)])) for h in qhours}
             qmeta = {**self.meta, 'hours': qhours, 'frames': qframes, 'scales': {k:v for k,v in self.meta['scales'].items() if k in QUICK}, 'quick': True}
+            # Quick packets deliberately omit optional detailed GFS evidence.
+            qmeta.pop('gfsPhaseSupport',None)
         for key in sorted(self.keys):
             with open(Path(self.temp.name)/(key+'.jsonl')) as stream: frames=dict(json.loads(line) for line in stream)
             packet=dict(schema=3,run=self.meta['run'],generated=self.meta['generated'],key=key,frames=frames)

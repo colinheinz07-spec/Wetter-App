@@ -27,4 +27,6 @@ for name in sys.argv[1:]:
     latest=payload['runs'][0] if 'runs' in payload else payload
     manifest={key:latest[key] for key in ('model','run','generated')}
     manifest['maxHour']=latest['hours'][-1]
+    if latest['model']=='GFS' and latest.get('ptypeBasis')=='gfs-category-legacy-unbound-v0':
+        manifest['ptypeBasis']=latest['ptypeBasis']
     base.with_suffix('.meta.json').write_text(json.dumps(manifest,separators=(',',':')))
