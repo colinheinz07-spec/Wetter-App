@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {shouldSkipScheduledCheck,scheduleGuard} from './imagery-schedule-guard.mjs';
+const now=Date.parse('2027-01-01T07:33:00Z'),run=(age,status='completed',event='workflow_dispatch',conclusion='success',id=2)=>({id,event,status,conclusion,created_at:new Date(now-age*60000).toISOString(),run_started_at:new Date(now-age*60000).toISOString()});
+const check=runs=>shouldSkipScheduledCheck({runs,now,currentRunId:1});
+assert.equal(check([run(2)]),true);assert.equal(check([run(2,'queued')]),true);assert.equal(check([run(5)]),false);assert.equal(check([run(2,'completed','schedule')]),false);assert.equal(check([run(2,'completed','workflow_dispatch','failure')]),false);assert.equal(check([run(2,'completed','workflow_dispatch','success',1)]),false);assert.equal(check([run(-1)]),false);assert.equal(check([run(2),{}]),false);assert.equal(check(null),false);
+let calls=0;const args={event:'schedule',repo:'colinheinz07-spec/Wetter-App',token:'fixture',runId:1,now,read:async()=>{calls++;return Response.json({workflow_runs:[run(2)]});}};
+assert.equal((await scheduleGuard(args)).skip,true);assert.equal((await scheduleGuard({...args,event:'workflow_dispatch'})).skip,false);assert.equal(calls,1);assert.equal((await scheduleGuard({...args,read:async()=>new Response('',{status:403})})).skip,false);assert.equal((await scheduleGuard({...args,read:async()=>{throw Error('offline')}})).skip,false);
+const workflow=readFileSync(new URL('../.github/workflows/live-imagery.yml',import.meta.url),'utf8');const minutes=workflow.match(/cron: '([^']+) \* \* \* \*'/)[1].split(',').map(Number);assert.equal(minutes.length,12);assert(minutes.every((n,i)=>n===3+5*i));assert(workflow.includes('cancel-in-progress: false'));assert(workflow.includes('actions: read'));assert(workflow.includes("if: github.event_name == 'schedule'"));
+console.log('PASS five-minute backup schedule, recent dispatcher skips only scheduled checks, unknown history preserves importer, concurrency intact');
