@@ -74,7 +74,7 @@ def d2_net_budget(root):
         margin=600_000;extra=len(json.dumps({'snowEventLedger':pointer},separators=(',',':')).encode())+2
         source={};saved=0
         for name,old,new,sha,crc in pointer['compressionProof']:
-            require(re.fullmatch(r'(?:[0-9]|[1-3][0-9]|4[0-8])-(?:snowConTotal|snowGspTotal|temp2|ww|rainTotal)\.json\.gz',name) and name not in source)
+            require(re.fullmatch(r'(?:[0-9]|[1-3][0-9]|4[0-8])-(?:snowConTotal|snowGspTotal|temp2|ww|rainTotal|tground)\.json\.gz',name) and name not in source)
             require(type(old)==type(new)==int and 0<new<=old and type(crc)==int and 0<=crc<=0xffffffff)
             raw=(root/name).read_bytes()
             require(len(raw)==new and hashlib.sha256(raw).hexdigest()==sha and zlib.crc32(raw)&0xffffffff==crc)

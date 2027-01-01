@@ -128,6 +128,53 @@ with tempfile.TemporaryDirectory() as d:
     assert (Path(d)/'7-temp2.json.gz').exists()
 print('PASS: 24 exact NOAA GRIB records across three leads; instantaneous phase invariant to record order, missing/duplicate evidence stays unknown, native and point provenance bound')
 
+# Additional exact NOAA original fields: instantaneous percent frozen, rate,
+# and separately supported categorical interval flags. No mass inference.
+proof=json.loads(gzip.decompress((here/'fixtures/noaa-gfs-phase-support-original-20270101-expected.json.gz').read_bytes()))
+source_raw=gzip.decompress((here/'fixtures/noaa-gfs-phase-support-original-20270101.grib2.gz').read_bytes())
+assert hashlib.sha256(source_raw).hexdigest()==proof['rawSHA256']
+records=[]
+with tempfile.TemporaryFile() as f:
+    f.write(source_raw);f.seek(0)
+    while True:
+        msg=ec.codes_grib_new_from_file(f)
+        if msg is None:break
+        try:
+            assert ec.codes_get_long(msg,'dataDate')==20270101 and ec.codes_get_long(msg,'dataTime')==0 and ec.codes_get_long(msg,'endStep')==13
+            records.append(ec.codes_get_message(msg))
+        finally:ec.codes_release(msg)
+assert [hashlib.sha256(x).hexdigest() for x in records]==[r['sha'] for r in proof['records']]
+for order in (records,list(reversed(records))):
+    avg={};extras={};instant={}
+    for value in order:
+        msg=ec.codes_new_from_message(value)
+        try:
+            if not gfs['collect_phase_support_record'](msg,avg,extras,13):gfs['collect_phase_record'](msg,instant,13)
+        finally:ec.codes_release(msg)
+    pair,flags=gfs['interval_phase_support'](avg,13);assert pair==proof['window']
+    fields={'ptype':gfs['instantaneous_ptype'](instant),'gfsIntervalFlags':flags,**extras}
+    assert {k:gfs['pack'](v,gfs['SCALES'][k]) for k,v in fields.items()}==proof['expected']
+    assert np.isnan(extras['gfsFrozenPercent']).any() # invalid/sentinel raw percent stays missing
+    # An averaged category absent from its original statistical window cannot
+    # silently reuse a different window or an instantaneous record.
+    del avg[pair[0]][195]
+    assert gfs['interval_phase_support'](avg,13)==(None,None)
+with tempfile.TemporaryDirectory() as d:
+    writer=Maps(Path(d),'GFS',proof['run'],[13],points=True)
+    writer.set_gfs_phase_basis(gfs['GFS_PHASE_BASIS'])
+    grid=proof['grid'];base={k:proof['expected']['gfsPrecipRate'] for k in required}
+    # Synthetic packet-transport core fields are not a meteorological replay.
+    # The four phase fields are exact actual source bytes verified above.
+    writer.add(grid,13,{**base,**proof['expected']},{'ptype':1,'gfsIntervalFlags':1,'gfsFrozenPercent':.1,'gfsPrecipRate':.1})
+    writer.set_gfs_phase_support(gfs['phase_support_meta'],{13:proof['window']});writer.finish()
+    m=json.load(open(Path(d)/'index.json'));point=json.load(open(Path(d)/'point-index.json'))
+    assert m['gfsPhaseSupport']==point['gfsPhaseSupport']
+    assert m['gfsPhaseSupport']['run']==m['run'] and m['gfsPhaseSupport']['generated']==m['generated']
+    assert m['gfsPhaseSupport']['intervalFlags']=={'13':[12,13]}
+    for k,value in proof['expected'].items():
+        packet=json.load(gzip.open(Path(d)/f'13-{k}.json.gz'));assert packet['values']==value
+print('PASS: 10 additional original NOAA GRIB records; exact phase support, invalid fraction missing, generation-bound maps and points')
+
 p = argparse.ArgumentParser()
 p.add_argument('--snapshot-git')
 p.add_argument('--revision', default='FETCH_HEAD')
