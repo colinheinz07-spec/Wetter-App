@@ -182,7 +182,7 @@ for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad d
 for fault in [error(401),error(403),error(429),error(503,'30')]:
  f,c,d,rec=wscenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.wind_attempts==1 and rec.blocked
 f,c,d,rec=wscenario(source={**wrow,'_base':wb.replace('/0p25/','/0p1/')});assert f()==('u10',None) and len(c)==1 and rec.wind_attempts==0
-for field in ('v10','slp','gust'):
+for field in ('gust',):
  rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternate request')))
  assert rec.sample(lambda row,spec,*args:spec[0],{**wrow,'_base':wb},(field,1,0),wr,wh,wb,Decoder(wlabels),original_fetch=lambda *_:(_ for _ in ()).throw(AssertionError('unexpected intercept')))==field
  assert rec.wind_attempts==rec.attempts==0
@@ -283,3 +283,50 @@ for i,(key,param,pid,lt,lev,unit,shift,factor) in enumerate(sfields):
  assert isinstance(rejected(lambda:rec.short_water_sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**srow,'_base':sb},sspec,sr,sh,sb,Decoder(labels),original_fetch=lambda *_:blob)),TimeoutError)
  assert not rec.short_water_attempts
 print('PASS bounded IFS-short dew/snow water recovery, identity, exact range, no 0.1/AI bypass, no alternate on HTTP/decoder failures.')
+
+# 2026-12-31 IFS 12Z fallback: actual GCS original index/GRIB identity:
+# +0 MSL index SHA4af24d1462d6dc55c5cabd6543a50390528858bb5979982472f84d225680a869
+# offset 8749898 length 516748, total 97823688, paramId 151, meanSea, Pa.
+# +66 10v index SHA7c6ecba8ae31abff7a641283d88c3dd430ac0c262bb2837b638658d2747f7bc0
+# offset 21106881 length 729700, total 100004083, paramId 166, 10m, m/s.
+# These controlled synthetic bytes test transport, not real weather values.
+core_run=dt.datetime(2026,12,31,12,tzinfo=dt.timezone.utc)
+for spec,param,pid,lt,lev,unit,lead in [
+    (('slp',.01,0),'msl',151,'meanSea',0,'Pa',0),
+    (('v10',1,0),'10v',166,'heightAboveGround',10,'m s**-1',66),
+]:
+ cbase=f'https://data.ecmwf.int/forecasts/20261231/12z/ifs/0p25/oper/20261231120000-{lead}h-oper-fc'
+ calt=gcs+cbase.split('/forecasts/')[1]
+ row=dict(domain='g',date='20261231',time='1200',expver='0001',type='fc',stream='oper',step=str(lead),levtype='sfc',param=param,_offset=0,_length=len(blob));row['class']='od'
+ tail={**row,'param':'2t','_offset':len(blob),'_length':10}
+ labels=dict(shortName=param,paramId=pid,typeOfLevel=lt,level=lev,units=unit,dataDate=20261231,dataTime=1200,startStep=lead,endStep=lead,Ni=1440,Nj=721)
+ def core_scenario(rows=None,initial=None,alt_error=None,changes=None,success=False,source=None):
+  calls=[];dec=Decoder({**labels,**(changes or {})});source=source or {**row,'_base':cbase};rows=[row,tail] if rows is None else rows
+  def fetch(url,*args,**kwargs):
+   calls.append((url,*args,kwargs))
+   if alt_error:raise alt_error
+   if url.endswith('.index'):return ('\n'.join(json.dumps(x) for x in rows)+'\n').encode()
+   return blob
+  def ordinary(row,spec,run,hour,*,blob=None):calls.append(('sample',row['_base'],spec[0]));return blob
+  def original_fetch(url,offset,length):
+   calls.append(('range',url,offset,length))
+   if success:return blob
+   raise initial or http.client.RemoteDisconnected('Remote end closed connection without response')
+  rec=Recovery(fetch)
+  return lambda:rec.sample(ordinary,source,spec,core_run,lead,cbase,dec,original_fetch=original_fetch),calls,dec,rec
+ f,c,d,rec=core_scenario();assert f()==blob and c[2]==(calt+'.grib2',0,len(blob),{'expected_total':len(blob)+10})
+ assert d.released==1 and rec.core_attempts=={param};rejected(f);assert len(c)==5
+ f,c,d,rec=core_scenario(success=True);assert f()==blob and len(c)==2 and not rec.core_attempts
+ for mod in [dict(param='10u'),dict(step='3'),dict(time='0600'),dict(levtype='pl'),dict(domain='r'),dict(_offset=1),dict(_length=len(blob)+1)]:
+  f,c,d,rec=core_scenario(rows=[{**row,**mod},tail]);rejected(f);assert len(c)==2
+ for mod in [dict(paramId=165),dict(level=2),dict(units='K'),dict(startStep=3),dict(Ni=3600),dict(jDirectionIncrementInDegrees=.1)]:
+  f,c,d,rec=core_scenario(changes=mod);rejected(f);assert len(c)==3 and d.released==1
+ for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+  f,c,d,rec=core_scenario(initial=fault);rejected(f);assert len(c)==1 and not rec.core_attempts
+ for fault in [error(401),error(403),error(429),error(503,'30')]:
+  f,c,d,rec=core_scenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.blocked
+ f,c,d,rec=core_scenario(source={**row,'_base':cbase.replace('/0p25/','/0p1/')});assert f() is None and len(c)==1 and not rec.core_attempts
+ # In particular no content-range with a different total than the full index.
+ def open_wrong_total(req,timeout):return Response(206,f'bytes 0-{len(blob)-1}/{len(blob)+11}',blob)
+ rejected(lambda:get_once(calt+'.grib2',0,len(blob),open_url=open_wrong_total,expected_total=len(blob)+10))
+print('PASS bounded v10/MSL recovery, exact core identity, total index size, separate budgets, unchanged native and explicit provider refusal.')
