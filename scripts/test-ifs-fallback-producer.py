@@ -11,13 +11,13 @@ class Clock(dt.datetime):
 clock=SimpleNamespace(datetime=Clock,timezone=dt.timezone,timedelta=dt.timedelta)
 class Writer:
  def __init__(self,path,model,run,hours,points,**kwargs):
-  self.meta={'model':model,'run':run,'hours':hours};self.points=SimpleNamespace(meta={}) if points else None;self.steps=[];self.snow_event_requests=[];writes.append(self)
+  self.meta={'model':model,'run':run,'generated':now.isoformat(),'hours':hours,'frames':{}};self.points=SimpleNamespace(meta={}) if points else None;self.steps=[];self.snow_event_requests=[];writes.append(self)
  def enable_ifs_snow_event_points(self,source,step,hours):
   self.snow_event_requests.append((source,step,list(hours)))
- def add(self,g,h,data,scales):self.steps.append(h);self.meta['grid']=g
+ def add(self,g,h,data,scales):self.steps.append(h);self.meta['grid']=g;self.meta['frames'][str(h)]=list(data)
  def finish(self):pass
 
-def run_case(regional,fallback,mode='ready',short=False):
+def run_case(regional,fallback,mode='ready',short=False,gust=False):
  global writes
  writes=[];reads=[]
  core={'temp2','wind'}
@@ -32,7 +32,7 @@ def run_case(regional,fallback,mode='ready',short=False):
   if mode=='missing':raise urllib.error.HTTPError('url',404,'',None,None)
   if mode=='transport':raise urllib.error.HTTPError('url',503,'',None,None)
   return ['temp2'] if mode=='incomplete' else list(core)
- space={'index':index};exec('def frame(run,h):\n return None,index(run,h)',space)
+ space={'index':index,'gust':gust,'GUST_INTERVAL_PROOF':{}};exec('def frame(run,h):\n fields=index(run,h)\n if gust and h in (294,300,306):\n  GUST_INTERVAL_PROOF[h]=[h-6,h]\n  if h!=306:fields.append("gust")\n return None,fields',space)
  api=dict(frame=space['frame'],selected=lambda r:[(None,(k,)) for k in r],CORE=core,SCALES={},PRODUCTS={'ifs':('','','','IFS')})
  env=dict(argparse=argparse,runpy=SimpleNamespace(run_path=lambda *a:{'load_ingester':lambda:api}),HERE=Path('.'),PRODUCTS=('ifs','ifs-short'),GERMANY=(3.8,16.7,46.3,55.8),dt=clock,urllib=urllib,time=SimpleNamespace(sleep=lambda _:None),MAX_AGE_HOURS={'ifs':19,'ifs-short':16},global_grid=lambda step,b:([],[],{'step':step}),germany_hours=lambda m:list(range(0,145,3)) if m=='ifs-short' else list(range(0,145,3))+list(range(150,361,6)),Maps=Writer,ecmwf_high_index=high,publishable_cycle=lambda *a,**kw:True)
  exec(compile(module,str(p),'exec'),env)
@@ -105,3 +105,45 @@ for short in (False,True):
     assert not(smoke and kind in ('503','pending','disconnect')),(short,kind,smoke,reads)
     if kind in ('429','403','retryafter','retryafter404') or not smoke:assert all(r==new for r,h in reads),reads
 print('PASS archived smoke-only transport recovery; strict production, denied/rate-limit/Retry-After, and no viable archive remain failures')
+
+# Regression: independently verified maximum support is attached only to the
+# full regional 0.1-degree IFS snapshot. An absent packed field, Short cycle,
+# different resolution or domain cannot be mistaken for supported gusts.
+for regional in (False,True):
+ for fallback in (False,True):
+  for short in (False,True):
+   state,reads,writes=run_case(regional,fallback,short=short,gust=True)
+   assert state=='success',(state,reads)
+   w=writes[0]
+   proof=w.meta.get('gustIntervalProof')
+   if regional and not fallback and not short:
+    assert proof=={'schema':1,'product':'ifs-native-10m-maximum-v1',
+                   'run':w.meta['run'],'generated':w.meta['generated'],
+                   'intervals':{'294':[288,294],'300':[294,300]}}
+   else:assert proof is None
+
+# Exact metadata from ECMWF original 31 Dec 12 UTC, +294h with a
+# six-hour maximum (external raw-GRIB parity verified separately).
+# Fake ecCodes adapter tests invalid metadata without creating a GRIB.
+src=ast.parse(Path(__file__).with_name('ingest-ifs.py').read_text())
+fn=next(n for n in src.body if isinstance(n,ast.FunctionDef) and n.name=='gust_interval_proof')
+meta={'paramId':49,'stepType':'max','typeOfStatisticalProcessing':2,
+      'indicatorOfUnitForTimeRange':1,'lengthOfTimeRange':6,
+      'startStep':288,'endStep':294,'typeOfLevel':'heightAboveGround',
+      'level':10,'units':'m s**-1','dataDate':20261231,'dataTime':1200}
+ec=SimpleNamespace(codes_get_long=lambda d,k:int(d[k]),codes_get=lambda d,k:d[k])
+scope={'ec':ec,'PRODUCT':'ifs','NATIVE_STEP':.1}
+exec(compile(ast.Module(body=[fn],type_ignores=[]),'gust interval','exec'),scope)
+check=scope['gust_interval_proof']
+r=dt.datetime(2026,12,31,12,tzinfo=dt.timezone.utc)
+assert check(meta,r,294)==[288,294]
+for k,bad in {'paramId':165,'stepType':'instant','typeOfStatisticalProcessing':0,
+              'indicatorOfUnitForTimeRange':0,'lengthOfTimeRange':3,'startStep':287,
+              'endStep':300,'typeOfLevel':'surface','level':2,'units':'km h**-1',
+              'dataDate':20261230,'dataTime':0}.items():
+ assert check({**meta,k:bad},r,294) is None,k
+for k in meta:assert check({a:b for a,b in meta.items() if a!=k},r,294) is None,k
+assert check(meta,r,0) is None
+scope['PRODUCT']='aifs';assert check(meta,r,294) is None
+scope['PRODUCT']='ifs';scope['NATIVE_STEP']=None;assert check(meta,r,294) is None
+print('PASS: regional IFS gust support is exact, snapshot-bound and absent when unverified')
