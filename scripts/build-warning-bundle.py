@@ -13,6 +13,19 @@ MAX_SHARD=8*1024*1024
 # Keep the existing native publication ceiling and a 10MB safety margin.
 MAX_SNAPSHOT=1_490_000_000
 
+# GFS optional evidence is generation-bound. A malformed record cannot
+# widen the legacy warning input or force the full native product to fail.
+GFS_SUPPORT_FIELDS={'gfsIntervalFlags':1,'gfsFrozenPercent':.1,'gfsPrecipRate':.1}
+def gfs_support_fields(m,h):
+    q=m.get('gfsPhaseSupport')
+    if m.get('model')!='GFS' or m.get('ptypeBasis')!='gfs-phase-endstep-instant-v1' or not isinstance(q,dict) or q.get('schema')!=1 or q.get('product')!='gfs-phase-support-v1' or q.get('run')!=m.get('run') or q.get('generated')!=m.get('generated'):return set()
+    fs=q.get('instantFields');win=q.get('intervalFlags');keys=m.get('frames',{}).get(str(h),());scales=m.get('scales',{})
+    if not isinstance(fs,list) or not isinstance(win,dict) or not all(k in ('gfsFrozenPercent','gfsPrecipRate') for k in fs):return set()
+    out={k for k in fs if k in keys and scales.get(k)==GFS_SUPPORT_FIELDS[k]}
+    pair=win.get(str(h))
+    if isinstance(pair,list) and len(pair)==2 and type(pair[0]) is int and type(pair[1]) is int and 0<=pair[0]<h and pair[1]==h and 'gfsIntervalFlags' in keys and scales.get('gfsIntervalFlags')==1:out.add('gfsIntervalFlags')
+    return out
+
 def digest(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
@@ -27,6 +40,7 @@ def build(root,limit=MAX_SNAPSHOT,shard_limit=MAX_SHARD):
         # age is 24h. All other fields remain in the native original product.
         if h>123:continue
         eligible=FIELDS if (run+h*3600)%10800==0 else HOURLY if h<=72 else set()
+        if eligible:eligible=eligible|gfs_support_fields(m,h)
         for k in sorted(eligible.intersection(m['frames'][str(h)])):
             p=root/f'{h}-{k}.json.gz'
             if not p.is_file():raise ValueError(f'missing native packet {p.name}')

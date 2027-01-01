@@ -26,7 +26,7 @@ DIAGNOSTICS=runpy.run_path(str(HERE/'severe-indices.py'))['add_diagnostics']
 # Keep the existing hourly location packet small. A parallel three-hour
 # packet serves the long horizon using the exact same processed map inputs.
 GFS_DE_EXTENDED_HOURS=tuple(range(0,385,3))
-GFS_DE_EXTENDED_FIELDS=CORE|{'gust','winddir','rh2','ptype','snowdepth','snowWaterTotal','snowline','freezing','tground'}
+GFS_DE_EXTENDED_FIELDS=CORE|{'gust','winddir','rh2','ptype','snowdepth','snowWaterTotal','snowline','freezing','tground','gfsIntervalFlags','gfsFrozenPercent','gfsPrecipRate'}
 # Sparse native IFS snow event endpoint product, independent of the legacy
 # forecast packet cadence. No new source or map requests.
 IFS_SNOW_EVENT_FIELDS={'temp2','rainTotal','snowWaterTotal'}
@@ -62,6 +62,19 @@ class Maps:
             tile_writer=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
             self.extended_points=tile_writer(self.root/'extended',model,run,self.meta['generated'],list(GFS_DE_EXTENDED_HOURS),size=12)
             self.meta['extendedPointHorizonHours']=GFS_DE_EXTENDED_HOURS[-1]
+
+    def set_gfs_phase_basis(self,basis):
+        if self.meta['model']!='GFS' or basis!='gfs-phase-endstep-instant-v1':
+            raise ValueError('Invalid GFS phase provenance')
+        self.meta['ptypeBasis']=basis
+        for points in (self.points,self.extended_points):
+            if points:points.meta['ptypeBasis']=basis
+
+    def set_gfs_phase_support(self,make_meta,intervals):
+        if self.meta['model']!='GFS':raise ValueError('Not GFS')
+        for meta in (self.meta,*(p.meta for p in (self.points,self.extended_points) if p)):
+            evidence=make_meta(meta,intervals)
+            if evidence:meta['gfsPhaseSupport']=evidence
 
     def enable_ifs_snow_event_points(self,source,step,hours):
         """Optional compact point evidence from already packed native IFS fields.
@@ -531,6 +544,7 @@ def main():
         writer=Maps(args.output,name,run.isoformat(),hours,points=not args.germany or hourly_points,point_hours=[h for h in hours if h<=120] if hourly_points else None,extended_points=hourly_points and not args.max_steps)
         if args.germany and model in ('ifs','ifs-short') and not args.max_steps:
             writer.enable_ifs_snow_event_points(model+('-fallback' if args.ifs_fallback else '')+'-de',step,hours)
+        if gfs:writer.set_gfs_phase_basis(api['GFS_PHASE_BASIS'])
         if args.ifs_fallback:
             provenance=dict(sourceProduct=model+'-fallback'+('-de' if args.germany else ''),sourceResolutionDegrees=.25)
             writer.meta.update(provenance)
@@ -539,6 +553,7 @@ def main():
         for h in hours:
             frame=api['frame'](run,h,previous) if gfs else api['frame'](run,h)[1]
             writer.add(grid,h,frame,api['SCALES'])
+        if gfs:writer.set_gfs_phase_support(api['phase_support_meta'],api['GFS_PHASE_WINDOWS'])
     writer.finish()
 if __name__=='__main__':
     try:main()

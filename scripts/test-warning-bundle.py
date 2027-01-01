@@ -20,3 +20,21 @@ with tempfile.TemporaryDirectory() as t:
  assert '1-cloud.json.gz' not in result and '3-wind.json.gz' in result
  assert all((p/n).read_bytes()==v for n,v in original.items())
 print('Native warning bundle: byte equality, horizon, budget, chunks and native file preservation passed')
+
+# GFS optional evidence belongs to the exact source generation and native window.
+with tempfile.TemporaryDirectory() as t:
+ p=Path(t);m={'schema':2,'model':'GFS','ptypeBasis':'gfs-phase-endstep-instant-v1','run':'2027-01-01T00:00:00+00:00','generated':'2027-01-01T06:00:00+00:00','hours':[13,18,73,75,126],'scales':{'gfsIntervalFlags':1,'gfsFrozenPercent':.1,'gfsPrecipRate':.1},'frames':{str(h):['temp2','wind','rainTotal','gfsIntervalFlags','gfsFrozenPercent','gfsPrecipRate'] for h in [13,18,73,75,126]}}
+ m['gfsPhaseSupport']={'schema':1,'product':'gfs-phase-support-v1','run':m['run'],'generated':m['generated'],'instantFields':['gfsFrozenPercent','gfsPrecipRate'],'intervalFlags':{'13':[12,13],'18':[12,18],'73':[72,73],'75':[72,75],'126':[120,126]}}
+ (p/'index.json').write_text(json.dumps(m));orig={}
+ for h in m['hours']:
+  for k in m['frames'][str(h)]:
+   f=p/f'{h}-{k}.json.gz';f.write_bytes(f'{h}-{k}'.encode());orig[f.name]=f.read_bytes()
+ b=build(p);members={n for x in b['shards'] for n in x['members']}
+ for h in (13,18,75):assert all(f'{h}-{k}.json.gz' in members for k in ('gfsIntervalFlags','gfsFrozenPercent','gfsPrecipRate'))
+ for h in (73,126):assert not any(f'{h}-{k}.json.gz' in members for k in ('gfsIntervalFlags','gfsFrozenPercent','gfsPrecipRate'))
+ helper=runpy.run_path(str(Path(__file__).with_name('build-warning-bundle.py')))['gfs_support_fields'];assert helper(m,13)=={'gfsIntervalFlags','gfsFrozenPercent','gfsPrecipRate'}
+ for key in ('run','generated','product','schema'):
+  import copy
+  bad=copy.deepcopy(m);bad['gfsPhaseSupport'][key]='invalid';assert not helper(bad,13)
+ bad=copy.deepcopy(m);bad['gfsPhaseSupport']['intervalFlags']['13']=[12,14];assert helper(bad,13)=={'gfsFrozenPercent','gfsPrecipRate'}
+ print('PASS: generation-specific optional GFS warning fields; horizon/legacy core unchanged')
