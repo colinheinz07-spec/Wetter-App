@@ -58,11 +58,17 @@ def d2_create(root,enabled):
  g=dict(west=7.8,south=50.5,step=.02,nx=2,ny=2,scale=.1,missing=-32768)
  m=Maps(root,'ICON-D2','2026-12-31T06:00:00+00:00',list(range(49)),points=False);m.meta['generated']='2026-12-31T08:03:27+00:00';m.meta['sourceGrid']={'type':'unstructured_grid','mapping':'nearest-cell-center','uuid':'a'*32}
  if enabled:m.enable_d2_snow_ledger()
+ proof=m.d2_snow_ledger if enabled else None
  for h in range(49):
-  vals={k:(h if k in ('rainTotal','snowGspTotal','snowConTotal') else 71 if k=='ww' else 0) for k in new['CORE']|ledger['FIELDS']}
+  vals={k:(h if k in ('rainTotal','snowGspTotal','snowConTotal') else 71 if k=='ww' else 0) for k in new['CORE']|ledger['FIELDS']|{'tground'}}
   if h==0:vals.pop('ww',None)
   frame={k:base64.b64encode(np.full(4,v,dtype='<i2').tobytes()).decode() for k,v in vals.items()}
   m.add(g,h,frame,{k:1 if k=='ww' else .1 for k in frame})
+ if proof is not None:
+  assert all(f'{h}-tground.json.gz' in {row[0] for row in proof.comp} for h in range(49))
+  for row in proof.comp:
+   if row[0].endswith('-tground.json.gz'):
+    assert row[2]<=row[1]
  m.finish();return m
 with tempfile.TemporaryDirectory() as d:
  root=pathlib.Path(d);a=d2_create(root/'old',False);b=d2_create(root/'new',True)
