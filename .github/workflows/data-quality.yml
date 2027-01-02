@@ -22,6 +22,7 @@ jobs:
       - run: pip install numpy scipy
       - run: python -m compileall -q scripts
       - run: python scripts/test-native-point.py
+      - run: python scripts/test-native-interval-mass.py
       - run: python scripts/test-native-publication.py
       - run: python scripts/test-push-data-commit.py
       - run: python scripts/test-icon-freshness.py
