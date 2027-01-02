@@ -85,6 +85,13 @@ def encode_field(name, a):
                  'gust': (0,300), 'winddir': (0,360), 'rh2': (0,100),
                  'cloud': (0,100), 'slp': (850,1100)}[name]
     valid = np.isfinite(a) & (a >= low) & (a <= high)
+    if name == 'rh2':
+        # The DWD GRIB representation can exceed 100% by a few 1e-4
+        # percentage points in saturated cells. Accept only the upper
+        # half-bin of our existing 0.1%-point quantization, and only if
+        # it rounds to exactly 100.0%. Larger invalid values stay missing.
+        boundary = np.isfinite(a) & (a > high) & (a <= high + .05)
+        valid |= boundary & (np.rint(np.where(boundary,a,0)*10) == high*10)
     return np.where(valid, np.rint(np.where(valid,a,0)*10), MISSING).astype('<i2')
 
 
