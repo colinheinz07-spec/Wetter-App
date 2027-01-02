@@ -42,3 +42,15 @@ assert np.allclose(m['gust_field'](np.array([0,4,7,1]),np.array([10,30,40,0]),1)
 assert m['gust_field'](np.array([np.nan,-1,100,100]),np.zeros(4),0) is None
 assert np.array_equal(m['gust_field'](np.zeros(4),np.zeros(4),0),np.zeros(4))
 print('PASS: exact existing mobile +0 placeholder guard; previous 60-minute maxima retain interval; valid genuine zeros and missing values stay distinct')
+
+
+# Source replay: original DWD ICON-D2-RUC RH2, 02/03/04/05 UTC
+# 2027-01-02. GRIB grid c6b12daa91ad64045b26c1b6452a2a20.
+# First three values previously became missing, although the output
+# precision represents them exactly as 100.0%. Retain missing/invalid.
+original_rh = np.array([100.00028610229492, 100.0003890991211, 100.00024032592773, 99.99980545043945])
+assert m['encode_field']('rh2',original_rh).tolist()==[1000]*4
+assert m['encode_field']('rh2',np.array([np.nan,np.inf,-.01,0,50.04,99.99,100,100.049,100.051,101,3276.8])).tolist()==[-32768,-32768,-32768,0,500,1000,1000,1000,-32768,-32768,-32768]
+# Other fields must not acquire RH-specific boundary handling.
+assert m['encode_field']('cloud',np.array([100,100.0003])).tolist()==[1000,-32768]
+print('PASS: original saturated RH values keep 100.0%; missing and invalid values remain missing.')
