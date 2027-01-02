@@ -335,6 +335,62 @@ def validate_short_water_grib(blob, run, hour, ec, key):
         ec.codes_release(gid)
 
 
+# Main-cycle fields with independently verified 2027-01-02 00Z range
+# failures. Recover only the same immutable field on the same 0.25° grid.
+MAIN_025_FIELDS = {
+    ('dew',1,-273.15): ('2d',168,'heightAboveGround',2,'K','instant'),
+    ('cloud',100,0): ('tcc',164,'entireAtmosphere',0,'(0 - 1)','instant'),
+    ('rainTotal',1000,0): ('tp',228,'surface',0,'m','accum'),
+}
+
+
+def main_025_index_entry(rows,run,hour,spec,*,full=False):
+    param,*_=MAIN_025_FIELDS[spec]
+    candidates=[r for r in rows if isinstance(r,dict) and r.get('param')==param]
+    if len(candidates)!=1:raise ValueError('Missing or duplicate main IFS field')
+    r=candidates[0]
+    expected=dict(domain='g',date=run.strftime('%Y%m%d'),time=run.strftime('%H%M'),
+                  expver='0001',type='fc',stream='oper',step=str(hour),levtype='sfc',param=param)
+    expected['class']='od'
+    if any(r.get(k)!=v for k,v in expected.items()) or r.get('levelist') not in (None,''):
+        raise ValueError('Wrong main IFS index identity')
+    start,length=r.get('_offset'),r.get('_length')
+    if type(start) is not int or type(length) is not int or start<0 or not 0<length<=MAX_TEMP2_BYTES:
+        raise ValueError('Invalid main IFS index range')
+    if full:
+        offsets=[]
+        for other in rows:
+            if not isinstance(other,dict):raise ValueError('Malformed main IFS index row')
+            o,n=other.get('_offset'),other.get('_length')
+            if type(o) is not int or type(n) is not int or o<0 or n<=0:
+                raise ValueError('Malformed main IFS index range')
+            offsets.append((o,n))
+        offsets.sort()
+        if offsets[0][0]!=0 or any(o+n!=next_o for (o,n),(next_o,_) in zip(offsets,offsets[1:])):
+            raise ValueError('Noncontiguous main IFS index')
+    return r
+
+
+def validate_main_025_grib(blob,run,hour,ec,spec):
+    param,pid,lt,level,units,step_type=MAIN_025_FIELDS[spec]
+    if len(blob)<20 or blob[:4]!=b'GRIB' or blob[7]!=2 or int.from_bytes(blob[8:16],'big')!=len(blob) or blob[-4:]!=b'7777':
+        raise ValueError('Invalid main IFS GRIB framing')
+    gid=ec.codes_new_from_message(blob)
+    if gid is None:raise ValueError('Missing main IFS GRIB')
+    try:
+        labels=dict(shortName=param,typeOfLevel=lt,units=units,gridType='regular_ll',stepType=step_type)
+        numbers=dict(paramId=pid,level=level,dataDate=int(run.strftime('%Y%m%d')),
+                     dataTime=int(run.strftime('%H%M')),startStep=0 if step_type=='accum' else hour,
+                     endStep=hour,Ni=1440,Nj=721,numberOfDataPoints=1038240)
+        if any(ec.codes_get(gid,k)!=v for k,v in labels.items()) or any(ec.codes_get_long(gid,k)!=v for k,v in numbers.items()):
+            raise ValueError('Wrong main IFS GRIB identity')
+        for k in ('iDirectionIncrementInDegrees','jDirectionIncrementInDegrees'):
+            if not math.isclose(ec.codes_get_double(gid,k),.25,rel_tol=0,abs_tol=1e-6):
+                raise ValueError('Wrong main IFS grid resolution')
+    finally:
+        ec.codes_release(gid)
+
+
 class TemperatureRangeRecovery:
     def __init__(self, fetch=get_mirror_once):
         self.fetch=fetch
@@ -344,6 +400,7 @@ class TemperatureRangeRecovery:
         self.core_attempts=set() # one recovery each for proven v10/MSL fields
         self.cloud_attempts=0 # at most two actual total-cloud range recoveries per compact IFS importer
         self.blocked=False
+        self.main_025_attempts=set() # one recovery per proven main core field
         self.short_water_attempts=set() # one recovery per proven field, per process
         self.native_v10_attempted=False # at most one independently indexed .1-degree v10 recovery per importer
 
@@ -427,6 +484,50 @@ class TemperatureRangeRecovery:
                         self.blocked=True
                     raise
                 print(f'IFS-short {key} range recovered at +{hour} via {alternate}.grib2',flush=True)
+                return result
+        return ordinary(row,spec,run,hour,blob=blob)
+
+
+    def main_025_sample(self,ordinary,row,spec,run,hour,primary_base,ec,*,original_fetch=get):
+        if run.hour not in (0,12) or spec not in MAIN_025_FIELDS:
+            return ordinary(row,spec,run,hour)
+        suffix=f"{run:%Y%m%d}/{run:%H}z/ifs/0p25/oper/{run:%Y%m%d%H}0000-{hour}h-oper-fc"
+        bases=tuple(origin+suffix for origin in IFS_ORIGINS)
+        original=row.get('_base',primary_base)
+        if primary_base!=bases[0] or original not in bases:
+            return ordinary(row,spec,run,hour)
+        try:
+            blob=original_fetch(original+'.grib2',int(row['_offset']),int(row['_length']))
+        except Exception as error:
+            if not transient_range_failure(error):
+                if isinstance(error,urllib.error.HTTPError) and (error.code in (401,403,429) or (error.headers and error.headers.get('Retry-After'))):
+                    with self.lock:self.blocked=True
+                raise
+            original_row=main_025_index_entry([row],run,hour,spec)
+            alternate=bases[1] if original in (bases[0],bases[2]) else bases[2]
+            with self.lock:
+                # Preserve the existing two cloud retries; dew and rain each
+                # get one bounded recovery. No fan-out or decoder retry.
+                key=spec[0]
+                if self.blocked or (key=='cloud' and self.cloud_attempts>=2) or (key!='cloud' and key in self.main_025_attempts):raise
+                if key=='cloud':self.cloud_attempts+=1
+                else:self.main_025_attempts.add(key)
+                try:
+                    body=self.fetch(alternate+'.index')
+                    rows=[json.loads(line) for line in body.splitlines() if line.strip()]
+                    selected=main_025_index_entry(rows,run,hour,spec,full=True)
+                    if any(selected[k]!=original_row[k] for k in ('_offset','_length')):
+                        raise ValueError('Alternate main IFS range identity differs')
+                    total=max(r['_offset']+r['_length'] for r in rows)
+                    selected={**selected,'_base':alternate}
+                    blob=self.fetch(alternate+'.grib2',selected['_offset'],selected['_length'],expected_total=total)
+                    validate_main_025_grib(blob,run,hour,ec,spec)
+                    result=ordinary(selected,spec,run,hour,blob=blob)
+                except urllib.error.HTTPError as failure:
+                    if failure.code in (401,403,429) or (failure.headers and failure.headers.get('Retry-After')):
+                        self.blocked=True
+                    raise
+                print(f'IFS main {key} range recovered at +{hour} via {alternate}.grib2',flush=True)
                 return result
         return ordinary(row,spec,run,hour,blob=blob)
 
@@ -582,6 +683,8 @@ def load_ingester():
             if (spec in (('dew',1,-273.15),('snowWater',1000,0)) and run.hour in (6,18)
                     and namespace['NATIVE_STEP'] in (None,.25)):
                 return recovery.short_water_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
+            if spec in MAIN_025_FIELDS and run.hour in (0,12) and namespace['NATIVE_STEP'] in (None,.25):
+                return recovery.main_025_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
             if spec==('cloud',100,0) and namespace['NATIVE_STEP'] is None:
                 return recovery.cloud_sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
             return recovery.sample(ordinary_sample,row,spec,run,hour,api['file_base'](run,hour),namespace['ec'])
