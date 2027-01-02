@@ -20,4 +20,6 @@ assert not api['native_interval_mass'](a,bad)[0][0,0]
 bad['snowConTotal'][0,0]=a['snowConTotal'][0,0]+1.
 assert not api['native_interval_mass'](a,bad)[0][0,0]
 assert api['native_interval_mass'](a,{'rainTotal':b['rainTotal']}) is None
+assert api['native_interval_mass'](a,a) is None
+assert api['native_interval_mass'](a,{k:np.full_like(v,np.nan) for k,v in b.items()}) is None
 print('PASS archived native trace precipitation / snow-water, exact float32 codec, negative and missing source components excluded')

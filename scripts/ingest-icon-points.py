@@ -75,6 +75,7 @@ def build(model,stamp,offers,hours,output):
             mass=None
             if model=='icon-d2':
                 if previous_hour==h-1:mass=POINT['native_interval_mass'](previous,arrays)
+                if mass is not None and not np.any(mass[0]):mass=None
                 previous={k:arrays[k] for k in POINT['MASS_FIELDS'] if k in arrays};previous_hour=h
             writer.add(grid,h,{k:API['pack'](a,scales.get(k,.1)) for k,a in arrays.items()},scales,native_mass=mass)
             print(f'{model} {stamp} +{h:02d}: {len(arrays)} fields',flush=True)

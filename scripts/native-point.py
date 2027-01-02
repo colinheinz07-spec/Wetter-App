@@ -62,7 +62,7 @@ def native_interval_mass(previous, current):
     with np.errstate(over='ignore',invalid='ignore'):
         water32=rain.astype('<f4');solid32=solid.astype('<f4')
     needs&=(water32.astype(np.float64)==rain)&(solid32.astype(np.float64)==solid)
-    return needs,water32,solid32
+    return (needs,water32,solid32) if needs.any() else None
 
 
 def encode_native_mass_tile(mask,water,solid):
