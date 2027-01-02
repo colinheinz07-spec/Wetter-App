@@ -379,3 +379,82 @@ f,c,d,rec=native_scenario(success=True,ordinary_error=TimeoutError('decoder time
 assert transport['wind_index_entry']([{**nrow,'_length':3572592}],nr,nh,param='10v',max_bytes=transport['MAX_NATIVE_V10_BYTES'])['_length']==3572592
 rejected(lambda:transport['wind_index_entry']([{**nrow,'_length':3572592}],nr,nh,param='10v'))
 print('PASS bounded native .1 v10 recovery, one exact SFC range, correct provider and model identity, no explicit refusal bypass, unchanged other recovery')
+
+# Actual 2027-01-02 00Z failures (tp +12, tcc +12, 2d +18):
+# primary/GCS complete independent indexes and exact original GRIB ranges
+# matched. These tests exercise the recovery mechanism with controlled faults.
+# Real-source replay additionally compares decoded fields to original GRIBs.
+mr=dt.datetime(2027,1,2,0,tzinfo=dt.timezone.utc)
+for mspec,(param,pid,lt,lev,unit,step_type) in transport['MAIN_025_FIELDS'].items():
+ mh=18 if param=='2d' else 12
+ mb=f'https://data.ecmwf.int/forecasts/20270102/00z/ifs/0p25/oper/20270102000000-{mh}h-oper-fc';mg=gcs+mb.split('/forecasts/')[1]
+ mrow=dict(domain='g',date='20270102',time='0000',expver='0001',type='fc',stream='oper',step=str(mh),levtype='sfc',param=param,_offset=len(blob),_length=len(blob));mrow['class']='od'
+ mrows=[{**mrow,'param':'proof-other','_offset':0},mrow,{**mrow,'param':'proof-after','_offset':2*len(blob)}]
+ labels=dict(shortName=param,paramId=pid,typeOfLevel=lt,level=lev,units=unit,dataDate=20270102,dataTime=0,startStep=0 if step_type=='accum' else mh,endStep=mh,stepType=step_type,Ni=1440,Nj=721,numberOfDataPoints=1038240)
+ def scenario(rows=None,initial=None,alt_error=None,changes=None,source=None,success=False):
+  calls=[];dec=Decoder({**labels,**(changes or {})});source=source or {**mrow,'_base':mb};rows=mrows if rows is None else rows
+  def fetch(url,*args,**kw):
+   calls.append((url,args,kw))
+   if alt_error:raise alt_error
+   if url.endswith('.index'):return (chr(10).join(json.dumps(x) for x in rows)+chr(10)).encode()
+   return blob
+  def ordinary(row,spec,run,hour,*,blob=None):
+   calls.append(('sample',row['_base'],spec[0],blob is not None));return spec[0],blob
+  def original_fetch(url,offset,length):
+   calls.append(('range',url,offset,length))
+   if success:return blob
+   raise initial or http.client.RemoteDisconnected('actual range failure class')
+  rec=Recovery(fetch)
+  return lambda:rec.main_025_sample(ordinary,source,mspec,mr,mh,mb,dec,original_fetch=original_fetch),calls,dec,rec
+ f,c,d,rec=scenario();assert f()==(mspec[0],blob)
+ assert c==[('range',mb+'.grib2',len(blob),len(blob)),(mg+'.index',(),{}),(mg+'.grib2',(len(blob),len(blob)),{'expected_total':3*len(blob)}),('sample',mg,mspec[0],True)]
+ if param=='tcc':assert f()==(mspec[0],blob)
+ rejected(f);assert d.released==(2 if param=='tcc' else 1)
+ f,c,d,rec=scenario(success=True);assert f()==(mspec[0],blob) and len(c)==2 and not rec.main_025_attempts and rec.cloud_attempts==0
+ for mod in [dict(date='20270101'),dict(time='1200'),dict(step='3'),dict(levtype='pl'),dict(param='z'),dict(_offset=5),dict(_length=len(blob)+1),dict(domain='r'),dict(expver='0002')]:
+  f,c,d,rec=scenario(rows=[{**x,**mod} if x==mrow else x for x in mrows]);rejected(f);assert len(c)==2
+ for rows in [mrows+[mrow],mrows[:-1]+[{**mrows[-1],'_offset':2*len(blob)-1}],mrows[:-1]+[{**mrows[-1],'_offset':2*len(blob)+1}]]:
+  f,c,d,rec=scenario(rows=rows);rejected(f);assert len(c)==2
+ for mod in [dict(shortName='z'),dict(paramId=166),dict(typeOfLevel='isobaricInhPa'),dict(level=850),dict(units='%'),dict(dataDate=20270101),dict(dataTime=1200),dict(startStep=3),dict(endStep=3),dict(stepType='avg'),dict(iDirectionIncrementInDegrees=.1),dict(jDirectionIncrementInDegrees=.1),dict(Ni=3600),dict(Nj=1801),dict(numberOfDataPoints=1)]:
+  f,c,d,rec=scenario(changes=mod);rejected(f);assert len(c)==3 and d.released==1
+ for fault in [error(401),error(403),error(429),error(503,'60'),ValueError('bad decoder'),urllib.error.URLError('DNS'),OSError('local failure')]:
+  f,c,d,rec=scenario(initial=fault);rejected(f);assert len(c)==1 and not rec.main_025_attempts and rec.cloud_attempts==0
+ for fault in [error(401),error(403),error(429),error(503,'30')]:
+  f,c,d,rec=scenario(alt_error=fault);rejected(f);rejected(f);assert len(c)==3 and rec.blocked
+ f,c,d,rec=scenario(source={**mrow,'_base':mb.replace('/0p25/','/0p1/')});assert f()==(mspec[0],None) and len(c)==1 and not rec.main_025_attempts
+ rec=Recovery(lambda *_:(_ for _ in ()).throw(AssertionError('unexpected alternate request')))
+ assert isinstance(rejected(lambda:rec.main_025_sample(lambda *args,**kwargs:(_ for _ in ()).throw(TimeoutError('decoder timeout')), {**mrow,'_base':mb},mspec,mr,mh,mb,Decoder(labels),original_fetch=lambda *_:blob)),TimeoutError)
+ assert not rec.main_025_attempts and rec.cloud_attempts==0
+print('PASS main IFS .25 dew/tcc/tp recovery exact source identity, cumulative precipitation interval, strict total bytes, bounded retries, no explicit refusal bypass.')
+
+# Exercise the actual load_ingester routing without any network or decoder
+# dependencies. A native .1 or AI field must never use main .25 recovery.
+routes=[]
+class Routes:
+ def __getattr__(self,key):
+  return lambda ordinary,row,spec,run,hour,*_:(routes.append(key),key)[1]
+loader=transport['load_ingester'];g=loader.__globals__
+old_recovery=g['TemperatureRangeRecovery'];old_run_path=g['runpy'].run_path
+namespace=dict(PRODUCT='ifs',NATIVE_STEP=None,ec=None)
+exec('def get(*args):pass\ndef index(*args):pass\ndef sample(*args):return "ordinary"\ndef file_base(*args):return "base"',namespace)
+fake_api={k:namespace[k] for k in ('get','index','sample','file_base')}
+try:
+ g['TemperatureRangeRecovery']=Routes;g['runpy'].run_path=lambda *_:fake_api
+ api=loader()
+ for prod in ('ifs','aifs','aifs-ens-control'):
+  namespace['PRODUCT']=prod
+  for cycle in (0,6,12,18):
+   r=dt.datetime(2027,1,2,cycle,tzinfo=dt.timezone.utc)
+   for spacing in (None,.25,.1):
+    namespace['NATIVE_STEP']=spacing
+    for spec in (('cloud',100,0),('rainTotal',1000,0),('dew',1,-273.15),('snowWater',1000,0),('v10',1,0),('u10',1,0),('temp2',1,-273.15)):
+     got=api['sample']({},spec,r,12);key=spec[0];exp='ordinary' if prod!='ifs' else 'sample'
+     if prod=='ifs':
+      if spacing==.1 and cycle in (0,12) and key=='v10':exp='native_v10_sample'
+      elif spacing in (None,.25) and cycle in (6,18) and key in ('dew','snowWater'):exp='short_water_sample'
+      elif spacing in (None,.25) and cycle in (0,12) and key in ('dew','rainTotal','cloud'):exp='main_025_sample'
+      elif spacing is None and key=='cloud':exp='cloud_sample'
+     assert got==exp,(prod,spacing,cycle,spec,got,exp)
+finally:
+ g['TemperatureRangeRecovery']=old_recovery;g['runpy'].run_path=old_run_path
+print('PASS 252 routing cases, main/short/compact/native/AI separation')
