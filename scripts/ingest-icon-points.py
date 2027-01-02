@@ -15,7 +15,8 @@ import numpy as np
 HERE=Path(__file__).parent
 API=runpy.run_path(str(HERE/'ingest-icon.py'))
 freshness=runpy.run_path(str(Path(__file__).with_name('icon-freshness.py')))
-PointTiles=runpy.run_path(str(HERE/'native-point.py'))['PointTiles']
+POINT=runpy.run_path(str(HERE/'native-point.py'))
+PointTiles=POINT['PointTiles']
 CORE=API['VARIABLES']
 # Optional DWD single-level fields; absent fields never substitute zero.
 EXTRA={k:v for k,v in API['EXTRA'].items() if k in {
@@ -46,6 +47,8 @@ def build(model,stamp,offers,hours,output):
     grid=dict(west=float(xx[0]),south=float(yy[0]),step=step,nx=len(xx),ny=len(yy),scale=.1,missing=-32768)
     writer=PointTiles(output,API['MODELS'][model]['name'],run,gen,hours,extrema=6,quick=True)
     writer.meta['sourceGrid']=sampler.metadata()
+    if model=='icon-d2': writer.enable_native_interval_mass()
+    previous=None; previous_hour=None
     scales={k:s for k,_,_,s in EXTRA.values()}
     def read(url,h,variable,interval=None):
         return API['sample_field'](sampler,url,stamp,h,variable,interval)
@@ -67,7 +70,13 @@ def build(model,stamp,offers,hours,output):
             arrays.update(r for r in pool.map(optional,EXTRA) if r)
             if 'rh2' not in arrays:
                 td=arrays['dew'];arrays['rh2']=np.clip(100*np.exp(17.625*td/(243.04+td)-17.625*t/(243.04+t)),0,100)
-            writer.add(grid,h,{k:API['pack'](a,scales.get(k,.1)) for k,a in arrays.items()},scales)
+            # Use only raw already decoded arrays from consecutive hourly
+            # leads of this exact native run; no second source request.
+            mass=None
+            if model=='icon-d2':
+                if previous_hour==h-1:mass=POINT['native_interval_mass'](previous,arrays)
+                previous={k:arrays[k] for k in POINT['MASS_FIELDS'] if k in arrays};previous_hour=h
+            writer.add(grid,h,{k:API['pack'](a,scales.get(k,.1)) for k,a in arrays.items()},scales,native_mass=mass)
             print(f'{model} {stamp} +{h:02d}: {len(arrays)} fields',flush=True)
     writer.finish()
 
